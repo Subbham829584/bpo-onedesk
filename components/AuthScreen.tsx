@@ -116,41 +116,20 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
 
     try {
       if (sb) {
-        if (mode === "signup") {
-          const { data, error: signUpErr } = await sb.auth.signUp({
-            email,
-            password,
-            options: {
-              data: { full_name: fullName.trim() || email.split("@")[0], role },
-              emailRedirectTo:
-                typeof window !== "undefined" ? window.location.origin : undefined,
-            },
-          });
-          if (signUpErr) throw signUpErr;
-
-          if (data.session) {
-            onAuthenticated({
-              email,
-              fullName: fullName.trim() || email.split("@")[0],
-              role,
-              mode: "supabase",
-            });
-          } else {
-            setInfo(
-              `Verification link & 6-digit OTP sent to ${email}. Click the email link or enter the OTP below.`
-            );
-            setStep("verify_otp");
-          }
-        } else if (signInMethod === "otp") {
+        if (mode === "signup" || signInMethod === "otp") {
+          // Pure 6-digit Email OTP flow (no redirect link)
           const { error: otpErr } = await sb.auth.signInWithOtp({
             email,
             options: {
-              emailRedirectTo:
-                typeof window !== "undefined" ? window.location.origin : undefined,
+              shouldCreateUser: mode === "signup",
+              data:
+                mode === "signup"
+                  ? { full_name: fullName.trim() || email.split("@")[0], role }
+                  : undefined,
             },
           });
           if (otpErr) throw otpErr;
-          setInfo(`A 6-digit sign-in OTP & magic link has been sent to ${email}.`);
+          setInfo(`A 6-digit OTP code has been sent to ${email}. Check your inbox.`);
           setStep("verify_otp");
         } else {
           const { data, error: signInErr } = await sb.auth.signInWithPassword({
@@ -169,7 +148,6 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
           });
         }
       } else {
-        // Real OTP verification flow via /api/auth/otp (no direct bypass!)
         await sendLocalOtp();
       }
     } catch (err: unknown) {
@@ -191,9 +169,17 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
         const { data, error: verifyErr } = await sb.auth.verifyOtp({
           email,
           token: otpCode.trim(),
-          type: mode === "signup" ? "signup" : "email",
+          type: "email",
         });
         if (verifyErr) throw verifyErr;
+
+        if (mode === "signup" && password.trim().length >= 6) {
+          await sb.auth.updateUser({
+            password,
+            data: { full_name: fullName.trim() || email.split("@")[0], role },
+          });
+        }
+
         const meta = data.user?.user_metadata as
           | { full_name?: string; role?: AgentRole }
           | undefined;
@@ -499,42 +485,11 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
               </div>
 
               <div>
-                <h2 className="text-xl font-extrabold text-slate-900">Check Your Email Inbox</h2>
+                <h2 className="text-xl font-extrabold text-slate-900">Enter 6-Digit Email OTP</h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  We sent a confirmation link to <strong className="text-slate-800">{email}</strong>.
-                  Click <strong>&ldquo;Confirm email address&rdquo;</strong> in that email to open your workspace!
+                  {info || `We sent a 6-digit OTP code to ${email}. Enter it below to continue.`}
                 </p>
               </div>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  const sb = getBrowserSupabase();
-                  if (!sb) return;
-                  setLoading(true);
-                  const { data } = await sb.auth.getSession();
-                  setLoading(false);
-                  if (data.session?.user) {
-                    const meta = data.session.user.user_metadata as
-                      | { full_name?: string; role?: AgentRole }
-                      | undefined;
-                    onAuthenticated({
-                      email: data.session.user.email || email,
-                      fullName: meta?.full_name || fullName.trim() || email.split("@")[0],
-                      role: meta?.role || role,
-                      mode: "supabase",
-                    });
-                  } else {
-                    setError(
-                      "Email not confirmed yet. Please click 'Confirm email address' in your Gmail inbox first (or enter the OTP code below if enabled)."
-                    );
-                  }
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-indigo-700"
-              >
-                I Clicked &ldquo;Confirm Email Address&rdquo; — Open Workspace
-                <ArrowRight className="h-4 w-4" />
-              </button>
 
               {error && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
@@ -542,19 +497,15 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
                 </div>
               )}
 
-              <div className="flex items-center gap-3 text-[11px] text-slate-400">
-                <div className="h-px flex-1 bg-slate-200" />
-                <span>OR ENTER OTP CODE (IF ENABLED)</span>
-                <div className="h-px flex-1 bg-slate-200" />
-              </div>
-
               <div>
+                <label className="text-xs font-semibold text-slate-700">6-Digit OTP Code</label>
                 <input
+                  required
                   maxLength={8}
                   value={otpCode}
                   onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
-                  placeholder="6-digit OTP code"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-center font-mono text-base font-bold tracking-[0.35em] outline-none focus:border-indigo-500 focus:bg-white"
+                  placeholder="Enter 6-digit OTP"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-center font-mono text-lg font-bold tracking-[0.4em] outline-none focus:border-indigo-500 focus:bg-white"
                 />
               </div>
 
@@ -563,7 +514,7 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
                 disabled={loading || otpCode.length < 6}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 disabled:opacity-40"
               >
-                {loading ? "Verifying..." : "Verify OTP & Open Workspace"}
+                {loading ? "Verifying OTP..." : "Verify OTP & Open Workspace"}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>
