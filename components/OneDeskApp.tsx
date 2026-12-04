@@ -25,6 +25,7 @@ import {
   Clock,
   Command,
   AlertTriangle,
+  UserCircle2,
 } from "lucide-react";
 import {
   AgentRole,
@@ -45,6 +46,7 @@ import { NotesKbView } from "./NotesKbView";
 import { TechToolkitView } from "./TechToolkitView";
 import { AnalyticsView } from "./AnalyticsView";
 import { QaAuditView } from "./QaAuditView";
+import { ProfileView } from "./ProfileView";
 
 interface OneDeskAppProps {
   initialData: WorkspaceData;
@@ -273,6 +275,7 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
     { id: "tech", label: "Tech Toolkit", icon: <Wrench className="h-4 w-4" /> },
     { id: "qa", label: "QA & Hierarchy", icon: <ShieldCheck className="h-4 w-4" /> },
     { id: "analytics", label: "Performance & AI", icon: <BarChart3 className="h-4 w-4" /> },
+    { id: "profile", label: "My Profile", icon: <UserCircle2 className="h-4 w-4" /> },
   ];
 
   const slaAlerts = data.tickets
@@ -560,12 +563,15 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
               <option value="Busy">● Busy / Wrap-up</option>
             </select>
 
-            <div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs sm:flex">
+            <button
+              type="button"
+              onClick={() => setActiveTab("profile")}
+              className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs hover:border-indigo-300 hover:bg-indigo-50 sm:flex"
+              title="Open My Profile"
+            >
+              <UserCircle2 className="h-4 w-4 text-indigo-600" />
               <span className="font-semibold text-slate-800">{authUser.fullName}</span>
-              <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-700">
-                {authUser.mode}
-              </span>
-            </div>
+            </button>
 
             <button
               onClick={handleSignOut}
@@ -682,6 +688,18 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
 
           {activeTab === "analytics" && (
             <AnalyticsView data={data} onCallAi={handleCallAi} />
+          )}
+
+          {activeTab === "profile" && (
+            <ProfileView
+              user={authUser}
+              onUpdateUser={(updated) => {
+                setAuthUser(updated);
+                setRole(updated.role);
+                sessionStorage.setItem("bpo_onedesk_auth", JSON.stringify(updated));
+                showToast("Profile updated");
+              }}
+            />
           )}
         </main>
       </div>

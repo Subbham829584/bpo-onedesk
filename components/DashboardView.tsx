@@ -27,7 +27,8 @@ export type NavTab =
   | "notes"
   | "tech"
   | "qa"
-  | "analytics";
+  | "analytics"
+  | "profile";
 
 interface DashboardViewProps {
   data: WorkspaceData;
