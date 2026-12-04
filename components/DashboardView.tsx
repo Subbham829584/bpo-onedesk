@@ -32,6 +32,7 @@ export type NavTab =
 interface DashboardViewProps {
   data: WorkspaceData;
   role: AgentRole;
+  agentName: string;
   onNavigate: (tab: NavTab) => void;
   onStartCall: (customer: Customer) => void;
   onOpenTicket: (ticket: Ticket) => void;
@@ -42,12 +43,16 @@ interface DashboardViewProps {
 export function DashboardView({
   data,
   role,
+  agentName,
   onNavigate,
   onStartCall,
   onOpenTicket,
   onQuickCompose,
   onQuickTicket,
 }: DashboardViewProps) {
+  const hour = new Date().getHours();
+  const greetingPrefix =
+    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const me = data.teamAgents[0];
   const openTickets = data.tickets.filter((t) => t.status !== "Resolved");
   const followUps = data.conversations.filter((c) => Boolean(c.followUpAt)).length;
@@ -96,7 +101,7 @@ export function DashboardView({
               {roleSubtitle[role]}
             </div>
             <h1 className="mt-3 text-2xl font-bold tracking-tight md:text-3xl">
-              Good morning, Ananya!
+              {greetingPrefix}, {agentName}!
             </h1>
             <p className="mt-1 text-sm text-indigo-200">
               Your daily work at one place — calls, omnichannel emails, tickets, Customer 360°, SOPs & AI copilot.

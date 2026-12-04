@@ -16,6 +16,8 @@ import {
   Inbox,
   CheckCircle2,
   Database,
+  KeyRound,
+  ArrowLeft,
 } from "lucide-react";
 import { AgentRole } from "@/lib/types";
 import { getBrowserSupabase } from "@/lib/supabase";
@@ -24,7 +26,7 @@ export interface AuthUser {
   email: string;
   fullName: string;
   role: AgentRole;
-  mode: "supabase" | "demo";
+  mode: "supabase" | "otp-verified";
 }
 
 interface AuthScreenProps {
@@ -65,45 +67,92 @@ const ROLES: Array<{
 ];
 
 export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [mode, setMode] = useState<"signin" | "signup">("signup");
+  const [signInMethod, setSignInMethod] = useState<"password" | "otp">("otp");
+  const [step, setStep] = useState<"form" | "verify_otp">("form");
+
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<AgentRole>("cx");
+  const [role, setRole] = useState<AgentRole>("process");
+  const [otpCode, setOtpCode] = useState("");
+  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const sendLocalOtp = async () => {
+    const res = await fetch("/api/auth/otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "send",
+        email,
+        fullName: fullName.trim() || email.split("@")[0],
+        role,
+      }),
+    });
+    const json = (await res.json()) as {
+      sent?: boolean;
+      error?: string;
+      devPreviewOtp?: string;
+    };
+    if (!res.ok || !json.sent) {
+      throw new Error(json.error || "Failed to send verification code.");
+    }
+    setDevPreviewOtp(json.devPreviewOtp || null);
+    setInfo(`We sent a 6-digit verification code to ${email}. Enter it below to continue.`);
+    setStep("verify_otp");
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfo(null);
+    setDevPreviewOtp(null);
     setLoading(true);
 
     const sb = getBrowserSupabase();
-    if (sb) {
-      try {
+
+    try {
+      if (sb) {
         if (mode === "signup") {
           const { data, error: signUpErr } = await sb.auth.signUp({
             email,
             password,
             options: {
-              data: { full_name: fullName || email.split("@")[0], role },
+              data: { full_name: fullName.trim() || email.split("@")[0], role },
+              emailRedirectTo:
+                typeof window !== "undefined" ? window.location.origin : undefined,
             },
           });
           if (signUpErr) throw signUpErr;
+
           if (data.session) {
             onAuthenticated({
               email,
-              fullName: fullName || email.split("@")[0],
+              fullName: fullName.trim() || email.split("@")[0],
               role,
               mode: "supabase",
             });
           } else {
             setInfo(
-              "Account created! Please check your email inbox to confirm, or sign in once verified."
+              `Verification link & 6-digit OTP sent to ${email}. Click the email link or enter the OTP below.`
             );
+            setStep("verify_otp");
           }
+        } else if (signInMethod === "otp") {
+          const { error: otpErr } = await sb.auth.signInWithOtp({
+            email,
+            options: {
+              emailRedirectTo:
+                typeof window !== "undefined" ? window.location.origin : undefined,
+            },
+          });
+          if (otpErr) throw otpErr;
+          setInfo(`A 6-digit sign-in OTP & magic link has been sent to ${email}.`);
+          setStep("verify_otp");
         } else {
           const { data, error: signInErr } = await sb.auth.signInWithPassword({
             email,
@@ -115,46 +164,80 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
             | undefined;
           onAuthenticated({
             email: data.user?.email || email,
-            fullName: meta?.full_name || email.split("@")[0],
+            fullName: meta?.full_name || fullName.trim() || email.split("@")[0],
             role: meta?.role || role,
             mode: "supabase",
           });
         }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : "Authentication failed.";
-        setError(msg);
-      } finally {
-        setLoading(false);
+      } else {
+        // Real OTP verification flow via /api/auth/otp (no direct bypass!)
+        await sendLocalOtp();
       }
-      return;
-    }
-
-    // Local / Demo fallback when Supabase keys are not yet pasted in .env.local
-    setTimeout(() => {
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Authentication failed.");
+    } finally {
       setLoading(false);
-      onAuthenticated({
-        email: email || "ananya@bpo-onedesk.com",
-        fullName: fullName || (email ? email.split("@")[0] : "Ananya"),
-        role,
-        mode: "demo",
-      });
-    }, 350);
+    }
   };
 
-  const handleInstantDemo = () => {
-    onAuthenticated({
-      email: "subhamyadav2840@gmail.com",
-      fullName: "Subham (Agent)",
-      role,
-      mode: "demo",
-    });
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+
+    const sb = getBrowserSupabase();
+
+    try {
+      if (sb) {
+        const { data, error: verifyErr } = await sb.auth.verifyOtp({
+          email,
+          token: otpCode.trim(),
+          type: mode === "signup" ? "signup" : "email",
+        });
+        if (verifyErr) throw verifyErr;
+        const meta = data.user?.user_metadata as
+          | { full_name?: string; role?: AgentRole }
+          | undefined;
+        onAuthenticated({
+          email: data.user?.email || email,
+          fullName: meta?.full_name || fullName.trim() || email.split("@")[0],
+          role: meta?.role || role,
+          mode: "supabase",
+        });
+      } else {
+        const res = await fetch("/api/auth/otp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "verify", email, code: otpCode.trim() }),
+        });
+        const json = (await res.json()) as {
+          verified?: boolean;
+          email?: string;
+          fullName?: string;
+          role?: AgentRole;
+          error?: string;
+        };
+        if (!res.ok || !json.verified) {
+          throw new Error(json.error || "Invalid OTP code.");
+        }
+        onAuthenticated({
+          email: json.email || email,
+          fullName: fullName.trim() || json.fullName || email.split("@")[0],
+          role: (json.role as AgentRole) || role,
+          mode: "otp-verified",
+        });
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "OTP verification failed.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div className="grid min-h-screen grid-cols-1 bg-slate-950 lg:grid-cols-12">
       {/* Left Creative Showcase */}
       <div className="relative flex flex-col justify-between overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-900 to-slate-950 p-8 text-white lg:col-span-6 lg:p-12">
-        {/* Decorative Glows */}
         <div className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-indigo-600/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 -right-24 h-80 w-80 rounded-full bg-emerald-500/15 blur-3xl" />
 
@@ -171,14 +254,14 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
 
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-medium text-indigo-200 backdrop-blur-sm">
             <Database className="h-3.5 w-3.5 text-emerald-400" />
-            {supabaseReady ? "Supabase Postgres Connected" : "Postgres Schema Ready"}
+            {supabaseReady ? "Supabase Auth + Postgres" : "Email OTP Verified"}
           </span>
         </div>
 
         <div className="relative z-10 my-10 space-y-6">
           <div className="inline-flex items-center gap-2 rounded-full bg-indigo-500/20 px-3 py-1 text-xs font-semibold text-indigo-200">
             <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-            One Screen for CX, Tech Support & Process Teams
+            Verified Access · CX, Tech Support & Process Teams
           </div>
           <h1 className="text-3xl font-extrabold leading-tight tracking-tight sm:text-4xl">
             Stop switching between 6 tools.{" "}
@@ -187,10 +270,9 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
             </span>
           </h1>
           <p className="max-w-md text-sm leading-relaxed text-slate-300">
-            Omnichannel Email & WhatsApp, Cloud Softphone, Customer 360°, SLA Tickets, SOP Knowledge Base, and Gemini AI Copilot — all persisted in a structured PostgreSQL database.
+            Verify your work email via Link or 6-digit OTP to enter your personalized BPO OneDesk workspace with Customer 360°, SLA Tickets, SOPs, and AI Copilot.
           </p>
 
-          {/* Floating Interactive Preview Cards */}
           <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
             <div className="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur-md">
               <div className="flex items-center justify-between text-xs text-indigo-200">
@@ -220,178 +302,249 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
 
         <div className="relative z-10 flex items-center gap-4 text-xs text-slate-400">
           <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" /> Row-Level Security Enabled
+            <ShieldCheck className="h-4 w-4 text-emerald-400" /> Email Link & OTP Protected
           </span>
           <span>·</span>
           <span>Southeast Asia (Singapore)</span>
         </div>
       </div>
 
-      {/* Right Auth Form */}
+      {/* Right Auth Card */}
       <div className="flex items-center justify-center bg-slate-50 p-6 lg:col-span-6 lg:p-12">
         <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/60">
-          {/* Mode Tabs */}
-          <div className="mb-6 grid grid-cols-2 rounded-2xl bg-slate-100 p-1 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("signin");
-                setError(null);
-              }}
-              className={`rounded-xl py-2.5 transition ${
-                mode === "signin"
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("signup");
-                setError(null);
-              }}
-              className={`rounded-xl py-2.5 transition ${
-                mode === "signup"
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
+          {step === "form" ? (
+            <>
+              <div className="mb-6 grid grid-cols-2 rounded-2xl bg-slate-100 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("signin");
+                    setError(null);
+                    setInfo(null);
+                  }}
+                  className={`rounded-xl py-2.5 transition ${
+                    mode === "signin"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("signup");
+                    setError(null);
+                    setInfo(null);
+                  }}
+                  className={`rounded-xl py-2.5 transition ${
+                    mode === "signup"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
 
-          <div className="mb-5">
-            <h2 className="text-xl font-extrabold text-slate-900">
-              {mode === "signin" ? "Welcome back, Agent" : "Join BPO OneDesk"}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              {mode === "signin"
-                ? "Sign in to access your shift queue, calls, and Customer 360°."
-                : "Create your workspace profile and pick your primary BPO role."}
-            </p>
-          </div>
+              <div className="mb-5">
+                <h2 className="text-xl font-extrabold text-slate-900">
+                  {mode === "signin" ? "Sign in to BPO OneDesk" : "Create your Agent ID"}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {mode === "signin"
+                    ? "Verify with Email OTP or Password to open your shift workspace."
+                    : "Enter your name and work email — we will verify it via Email Link / OTP."}
+                </p>
+              </div>
 
-          {error && (
-            <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-              {error}
-            </div>
-          )}
-          {info && (
-            <div className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-              <span>{info}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {mode === "signup" && (
-              <div>
-                <label className="text-xs font-semibold text-slate-700">Full Name</label>
-                <div className="relative mt-1">
-                  <User className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Subham Yadav"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 focus:bg-white"
-                  />
+              {error && (
+                <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                  {error}
                 </div>
-              </div>
-            )}
+              )}
 
-            <div>
-              <label className="text-xs font-semibold text-slate-700">Work Email</label>
-              <div className="relative mt-1">
-                <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  required
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="subhamyadav2840@gmail.com"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 focus:bg-white"
-                />
-              </div>
-            </div>
+              <form onSubmit={handleFormSubmit} className="space-y-4">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700">
+                    Full Name {mode === "signin" && "(for Workspace Greeting)"}
+                  </label>
+                  <div className="relative mt-1">
+                    <User className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                    <input
+                      required={mode === "signup"}
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="e.g. Subham Yadav"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="text-xs font-semibold text-slate-700">Password</label>
-              <div className="relative mt-1">
-                <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  required
-                  type="password"
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 focus:bg-white"
-                />
-              </div>
-            </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700">Work Email</label>
+                  <div className="relative mt-1">
+                    <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                    <input
+                      required
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="subhamyadav2840@gmail.com"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                    />
+                  </div>
+                </div>
 
-            {/* Role Selector */}
-            <div>
-              <label className="text-xs font-semibold text-slate-700">Select Workspace Role</label>
-              <div className="mt-1.5 grid grid-cols-2 gap-2">
-                {ROLES.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setRole(r.id)}
-                    className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition ${
-                      role === r.id
-                        ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500"
-                        : "border-slate-200 bg-white hover:border-slate-300"
-                    }`}
-                  >
-                    <div className="mt-0.5">{r.icon}</div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">{r.title}</div>
-                      <div className="text-[10px] text-slate-500">{r.desc}</div>
+                {mode === "signin" && (
+                  <div className="flex gap-2 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setSignInMethod("otp")}
+                      className={`flex-1 rounded-lg border py-1.5 ${
+                        signInMethod === "otp"
+                          ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 text-slate-500"
+                      }`}
+                    >
+                      Verify via Email OTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSignInMethod("password")}
+                      className={`flex-1 rounded-lg border py-1.5 ${
+                        signInMethod === "password"
+                          ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 text-slate-500"
+                      }`}
+                    >
+                      Use Password
+                    </button>
+                  </div>
+                )}
+
+                {(mode === "signup" || signInMethod === "password") && (
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700">Password</label>
+                    <div className="relative mt-1">
+                      <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                      <input
+                        required
+                        type="password"
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Minimum 6 characters"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                      />
                     </div>
-                  </button>
-                ))}
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-700">Select Workspace Role</label>
+                  <div className="mt-1.5 grid grid-cols-2 gap-2">
+                    {ROLES.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setRole(r.id)}
+                        className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition ${
+                          role === r.id
+                            ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500"
+                            : "border-slate-200 bg-white hover:border-slate-300"
+                        }`}
+                      >
+                        <div className="mt-0.5">{r.icon}</div>
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">{r.title}</div>
+                          <div className="text-[10px] text-slate-500">{r.desc}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {loading
+                    ? "Sending Verification..."
+                    : mode === "signup"
+                    ? "Create Account & Send Verification"
+                    : signInMethod === "otp"
+                    ? "Send 6-Digit Email OTP"
+                    : "Sign In with Password"}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </form>
+            </>
+          ) : (
+            <form onSubmit={handleVerifyOtp} className="space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setStep("form");
+                  setError(null);
+                  setOtpCode("");
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> Back
+              </button>
+
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                <KeyRound className="h-6 w-6" />
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {loading
-                ? "Authenticating..."
-                : mode === "signin"
-                ? "Sign In to Workspace"
-                : "Create Account & Launch"}
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          </form>
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900">Verify Your Email</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {info || `Enter the 6-digit verification code sent to ${email}.`}
+                </p>
+              </div>
 
-          <div className="my-4 flex items-center gap-3 text-[11px] text-slate-400">
-            <div className="h-px flex-1 bg-slate-200" />
-            <span>OR</span>
-            <div className="h-px flex-1 bg-slate-200" />
-          </div>
+              {devPreviewOtp && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <div className="font-bold">Local Dev Verification Code: {devPreviewOtp}</div>
+                    <div className="text-[11px] text-amber-800">
+                      (Once Supabase URL &amp; Anon Key are added in .env.local, Supabase sends this directly to your email inbox.)
+                    </div>
+                  </div>
+                </div>
+              )}
 
-          <button
-            type="button"
-            onClick={handleInstantDemo}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
-          >
-            Enter Instant Demo Workspace ({ROLES.find((r) => r.id === role)?.title})
-          </button>
+              {error && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                  {error}
+                </div>
+              )}
 
-          {!supabaseReady && (
-            <p className="mt-3 text-center text-[11px] text-amber-700">
-              Add <code className="font-mono">NEXT_PUBLIC_SUPABASE_URL</code> &amp;{" "}
-              <code className="font-mono">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in{" "}
-              <code className="font-mono">.env.local</code> to enable live Supabase Auth &amp; Postgres sync.
-            </p>
+              <div>
+                <label className="text-xs font-semibold text-slate-700">6-Digit OTP Code</label>
+                <input
+                  required
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Enter 6-digit code"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-center font-mono text-lg font-bold tracking-[0.4em] outline-none focus:border-indigo-500 focus:bg-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || otpCode.length < 6}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {loading ? "Verifying..." : "Verify & Open Workspace"}
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </form>
           )}
         </div>
       </div>
