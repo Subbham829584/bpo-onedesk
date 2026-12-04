@@ -499,11 +499,42 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
               </div>
 
               <div>
-                <h2 className="text-xl font-extrabold text-slate-900">Verify Your Email</h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  {info || `Enter the 6-digit verification code sent to ${email}.`}
+                <h2 className="text-xl font-extrabold text-slate-900">Check Your Email Inbox</h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  We sent a confirmation link to <strong className="text-slate-800">{email}</strong>.
+                  Click <strong>&ldquo;Confirm email address&rdquo;</strong> in that email to open your workspace!
                 </p>
               </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const sb = getBrowserSupabase();
+                  if (!sb) return;
+                  setLoading(true);
+                  const { data } = await sb.auth.getSession();
+                  setLoading(false);
+                  if (data.session?.user) {
+                    const meta = data.session.user.user_metadata as
+                      | { full_name?: string; role?: AgentRole }
+                      | undefined;
+                    onAuthenticated({
+                      email: data.session.user.email || email,
+                      fullName: meta?.full_name || fullName.trim() || email.split("@")[0],
+                      role: meta?.role || role,
+                      mode: "supabase",
+                    });
+                  } else {
+                    setError(
+                      "Email not confirmed yet. Please click 'Confirm email address' in your Gmail inbox first (or enter the OTP code below if enabled)."
+                    );
+                  }
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-indigo-700"
+              >
+                I Clicked &ldquo;Confirm Email Address&rdquo; — Open Workspace
+                <ArrowRight className="h-4 w-4" />
+              </button>
 
               {error && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
@@ -511,24 +542,28 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
                 </div>
               )}
 
+              <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                <div className="h-px flex-1 bg-slate-200" />
+                <span>OR ENTER OTP CODE (IF ENABLED)</span>
+                <div className="h-px flex-1 bg-slate-200" />
+              </div>
+
               <div>
-                <label className="text-xs font-semibold text-slate-700">6-Digit OTP Code</label>
                 <input
-                  required
-                  maxLength={6}
+                  maxLength={8}
                   value={otpCode}
                   onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
-                  placeholder="Enter 6-digit code"
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-center font-mono text-lg font-bold tracking-[0.4em] outline-none focus:border-indigo-500 focus:bg-white"
+                  placeholder="6-digit OTP code"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-center font-mono text-base font-bold tracking-[0.35em] outline-none focus:border-indigo-500 focus:bg-white"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading || otpCode.length < 6}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 disabled:opacity-50"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 disabled:opacity-40"
               >
-                {loading ? "Verifying..." : "Verify & Open Workspace"}
+                {loading ? "Verifying..." : "Verify OTP & Open Workspace"}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>
