@@ -20,6 +20,11 @@ import {
   Play,
   X,
   LogOut,
+  Bell,
+  ShieldCheck,
+  Clock,
+  Command,
+  AlertTriangle,
 } from "lucide-react";
 import {
   AgentRole,
@@ -39,6 +44,7 @@ import { CustomersView } from "./CustomersView";
 import { NotesKbView } from "./NotesKbView";
 import { TechToolkitView } from "./TechToolkitView";
 import { AnalyticsView } from "./AnalyticsView";
+import { QaAuditView } from "./QaAuditView";
 
 interface OneDeskAppProps {
   initialData: WorkspaceData;
@@ -54,8 +60,18 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
   const [selectedConvId, setSelectedConvId] = useState<string | null>(
     initialData.conversations[0]?.id || null
   );
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(
+    initialData.tickets[0]?.id || null
+  );
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
+    initialData.customers[0]?.id || null
+  );
   const [globalSearch, setGlobalSearch] = useState("");
   const [toast, setToast] = useState<string | null>(null);
+  const [shiftSeconds, setShiftSeconds] = useState(0);
+  const [showAlerts, setShowAlerts] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
 
   // Floating Active Call state
   const [activeCall, setActiveCall] = useState<{
@@ -114,6 +130,27 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
         if (fresh) setData(fresh);
       })
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!authUser || agentStatus === "Break") return;
+    const t = setInterval(() => setShiftSeconds((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [authUser, agentStatus]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+      if (e.key === "Escape") {
+        setShowCommandPalette(false);
+        setShowAlerts(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   useEffect(() => {
@@ -209,8 +246,44 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
     { id: "customers", label: "Customer 360°", icon: <Users className="h-4 w-4" /> },
     { id: "notes", label: "Notes & SOPs", icon: <BookOpen className="h-4 w-4" /> },
     { id: "tech", label: "Tech Toolkit", icon: <Wrench className="h-4 w-4" /> },
+    { id: "qa", label: "QA & Hierarchy", icon: <ShieldCheck className="h-4 w-4" /> },
     { id: "analytics", label: "Performance & AI", icon: <BarChart3 className="h-4 w-4" /> },
   ];
+
+  const slaAlerts = data.tickets
+    .filter((t) => t.status !== "Resolved" && t.slaMinutesLeft <= 45)
+    .map((t) => ({
+      id: t.id,
+      title: `SLA Warning: #${t.ticketNumber} (${t.slaMinutesLeft}m left)`,
+      sub: `${t.customerName} · ${t.subject}`,
+      action: () => {
+        setSelectedTicketId(t.id);
+        setActiveTab("tickets");
+        setShowAlerts(false);
+      },
+    }));
+
+  const unassignedAlerts = data.conversations
+    .filter((c) => c.assignee === "Unassigned")
+    .map((c) => ({
+      id: c.id,
+      title: `Unassigned ${c.channel.toUpperCase()}: ${c.customerName}`,
+      sub: c.subject,
+      action: () => {
+        setSelectedConvId(c.id);
+        setActiveTab("inbox");
+        setShowAlerts(false);
+      },
+    }));
+
+  const allAlerts = [...slaAlerts, ...unassignedAlerts];
+
+  const formatShift = (sec: number) => {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
 
   // Global search quick results
   const searchMatches = globalSearch.trim()
@@ -361,6 +434,70 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {/* Ctrl+K Command Trigger */}
+            <button
+              onClick={() => setShowCommandPalette(true)}
+              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 lg:inline-flex"
+              title="Command Palette (Ctrl+K)"
+            >
+              <Command className="h-3.5 w-3.5" />
+              <span>Quick Jump</span>
+              <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-400 border border-slate-200">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            {/* Live Shift Timer */}
+            <div className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-700 sm:inline-flex">
+              <Clock className="h-3.5 w-3.5 text-indigo-600" />
+              <span>{agentStatus === "Break" ? "BREAK" : formatShift(shiftSeconds)}</span>
+            </div>
+
+            {/* SLA & Queue Alert Bell */}
+            <div className="relative">
+              <button
+                onClick={() => setShowAlerts((v) => !v)}
+                className="relative rounded-xl border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50"
+                title="SLA & Queue Alerts"
+              >
+                <Bell className="h-4 w-4" />
+                {allAlerts.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold text-white">
+                    {allAlerts.length}
+                  </span>
+                )}
+              </button>
+              {showAlerts && (
+                <div className="absolute right-0 top-11 z-40 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
+                  <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-900">
+                    <span>Live SLA & Queue Alerts</span>
+                    <span className="text-rose-600">{allAlerts.length} active</span>
+                  </div>
+                  <div className="space-y-2 max-h-64 overflow-y-auto">
+                    {allAlerts.length > 0 ? (
+                      allAlerts.map((al) => (
+                        <button
+                          key={al.id}
+                          onClick={al.action}
+                          className="flex w-full items-start gap-2 rounded-xl border border-rose-100 bg-rose-50/50 p-2.5 text-left text-xs hover:bg-rose-50"
+                        >
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                          <div>
+                            <div className="font-bold text-slate-900">{al.title}</div>
+                            <div className="text-[11px] text-slate-600">{al.sub}</div>
+                          </div>
+                        </button>
+                      ))
+                    ) : (
+                      <div className="py-4 text-center text-xs text-slate-400">
+                        All SLAs healthy and queues assigned!
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Role Workspace Switcher */}
             <select
               value={role}
@@ -443,7 +580,10 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
                 handleStartCall(c);
                 setActiveTab("calls");
               }}
-              onOpenTicket={() => setActiveTab("tickets")}
+              onOpenTicket={(tkt) => {
+                setSelectedTicketId(tkt.id);
+                setActiveTab("tickets");
+              }}
               onQuickCompose={() => setShowCompose(true)}
               onQuickTicket={() => setActiveTab("tickets")}
             />
@@ -478,16 +618,30 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
           )}
 
           {activeTab === "tickets" && (
-            <TicketsView data={data} onAction={handleAction} onCallAi={handleCallAi} />
+            <TicketsView
+              data={data}
+              selectedTicketId={selectedTicketId}
+              onAction={handleAction}
+              onCallAi={handleCallAi}
+            />
           )}
 
           {activeTab === "customers" && (
             <CustomersView
               data={data}
+              selectedCustomerId={selectedCustomerId}
               onAction={handleAction}
               onStartCall={(c) => {
                 handleStartCall(c);
                 setActiveTab("calls");
+              }}
+              onOpenTicket={(tid) => {
+                setSelectedTicketId(tid);
+                setActiveTab("tickets");
+              }}
+              onOpenConv={(cid) => {
+                setSelectedConvId(cid);
+                setActiveTab("inbox");
               }}
             />
           )}
@@ -497,6 +651,8 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
           )}
 
           {activeTab === "tech" && <TechToolkitView data={data} onAction={handleAction} />}
+
+          {activeTab === "qa" && <QaAuditView data={data} onAction={handleAction} />}
 
           {activeTab === "analytics" && (
             <AnalyticsView data={data} onCallAi={handleCallAi} />
@@ -618,6 +774,79 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
               >
                 Send Email
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ctrl+K Command Palette */}
+      {showCommandPalette && (
+        <div
+          onClick={() => setShowCommandPalette(false)}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 pt-20 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
+              <Search className="h-4 w-4 text-indigo-600" />
+              <input
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Jump to workspace tab, customer, #ticket, or action..."
+                className="flex-1 text-xs outline-none"
+              />
+              <button
+                onClick={() => setShowCommandPalette(false)}
+                className="text-[11px] text-slate-400 hover:text-slate-700"
+              >
+                ESC
+              </button>
+            </div>
+            <div className="mt-2 max-h-72 overflow-y-auto space-y-1">
+              {[
+                ...navItems.map((n) => ({
+                  label: `Go to ${n.label}`,
+                  run: () => setActiveTab(n.id),
+                })),
+                {
+                  label: "Action: Compose New Email",
+                  run: () => setShowCompose(true),
+                },
+                ...data.customers.map((c) => ({
+                  label: `Customer 360°: ${c.name} (${c.company})`,
+                  run: () => {
+                    setSelectedCustomerId(c.id);
+                    setActiveTab("customers");
+                  },
+                })),
+                ...data.tickets.map((t) => ({
+                  label: `Ticket #${t.ticketNumber}: ${t.subject}`,
+                  run: () => {
+                    setSelectedTicketId(t.id);
+                    setActiveTab("tickets");
+                  },
+                })),
+              ]
+                .filter((item) =>
+                  item.label.toLowerCase().includes(cmdQuery.toLowerCase())
+                )
+                .slice(0, 10)
+                .map((item, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => {
+                      item.run();
+                      setShowCommandPalette(false);
+                      setCmdQuery("");
+                    }}
+                    className="block w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    {item.label}
+                  </button>
+                ))}
             </div>
           </div>
         </div>

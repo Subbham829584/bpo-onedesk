@@ -26,6 +26,7 @@ export type NavTab =
   | "customers"
   | "notes"
   | "tech"
+  | "qa"
   | "analytics";
 
 interface DashboardViewProps {

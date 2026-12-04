@@ -15,15 +15,22 @@ import { Ticket, TicketPriority, TicketStatus, WorkspaceData } from "@/lib/types
 
 interface TicketsViewProps {
   data: WorkspaceData;
+  selectedTicketId?: string | null;
   onAction: (action: string, payload: Record<string, unknown>) => Promise<void>;
   onCallAi: (task: string, input: Record<string, unknown>) => Promise<string>;
 }
 
-export function TicketsView({ data, onAction, onCallAi }: TicketsViewProps) {
+export function TicketsView({ data, selectedTicketId, onAction, onCallAi }: TicketsViewProps) {
   const [statusFilter, setStatusFilter] = useState<"All" | TicketStatus>("All");
   const [priorityFilter, setPriorityFilter] = useState<"All" | TicketPriority>("All");
   const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState<string>(data.tickets[0]?.id || "");
+  const [selectedId, setSelectedId] = useState<string>(
+    selectedTicketId || data.tickets[0]?.id || ""
+  );
+
+  React.useEffect(() => {
+    if (selectedTicketId) setSelectedId(selectedTicketId);
+  }, [selectedTicketId]);
   const [showCreate, setShowCreate] = useState(false);
 
   // Create form state
@@ -303,7 +310,7 @@ export function TicketsView({ data, onAction, onCallAi }: TicketsViewProps) {
                 {activeTicket.description}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="text-[11px] font-semibold uppercase text-slate-500">Status</label>
                   <select
@@ -338,6 +345,25 @@ export function TicketsView({ data, onAction, onCallAi }: TicketsViewProps) {
                     <option value="Medium">Medium</option>
                     <option value="High">High</option>
                     <option value="Critical">Critical</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold uppercase text-slate-500">Assignee</label>
+                  <select
+                    value={activeTicket.assignee}
+                    onChange={(e) =>
+                      onAction("update_ticket", {
+                        ticketId: activeTicket.id,
+                        assignee: e.target.value,
+                      })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                  >
+                    {data.teamAgents.map((ag) => (
+                      <option key={ag.id} value={ag.name}>
+                        {ag.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

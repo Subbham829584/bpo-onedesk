@@ -1,4 +1,5 @@
 import { getAdminSupabase } from "./supabase";
+import { SEED_DATA } from "./seed";
 import { WorkspaceData } from "./types";
 
 export async function readFromSupabase(): Promise<WorkspaceData | null> {
@@ -208,6 +209,7 @@ export async function readFromSupabase(): Promise<WorkspaceData | null> {
         fcrPercent: ag.fcr_percent,
         csat: Number(ag.csat),
       })),
+      qaAudits: SEED_DATA.qaAudits,
     };
   } catch (err) {
     console.error("Supabase read error:", err);

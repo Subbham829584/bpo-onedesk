@@ -16,7 +16,12 @@ export function readWorkspaceData(): WorkspaceData {
       return SEED_DATA;
     }
     const raw = fs.readFileSync(DB_PATH, "utf-8");
-    return JSON.parse(raw) as WorkspaceData;
+    const parsed = JSON.parse(raw) as Partial<WorkspaceData>;
+    return {
+      ...SEED_DATA,
+      ...parsed,
+      qaAudits: parsed.qaAudits || SEED_DATA.qaAudits,
+    };
   } catch {
     return SEED_DATA;
   }
