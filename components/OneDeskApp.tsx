@@ -88,23 +88,38 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
   const [composeBody, setComposeBody] = useState("");
 
   useEffect(() => {
+    const sb = getBrowserSupabase();
+
+    const applySession = (user: { email?: string; user_metadata?: Record<string, unknown> }) => {
+      const meta = user.user_metadata as
+        | { full_name?: string; role?: AgentRole }
+        | undefined;
+      const u: AuthUser = {
+        email: user.email || "",
+        fullName:
+          meta?.full_name || user.email?.split("@")[0] || "Agent",
+        role: meta?.role || "cx",
+        mode: "supabase",
+      };
+      setAuthUser(u);
+      setRole(u.role);
+      setAuthChecked(true);
+    };
+
     const checkSession = async () => {
-      const sb = getBrowserSupabase();
       if (sb) {
+        // Handle PKCE ?code= callback from Supabase email confirmation link
+        if (typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          const code = params.get("code");
+          if (code) {
+            await sb.auth.exchangeCodeForSession(code);
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+        }
         const { data: sess } = await sb.auth.getSession();
         if (sess.session?.user) {
-          const meta = sess.session.user.user_metadata as
-            | { full_name?: string; role?: AgentRole }
-            | undefined;
-          const u: AuthUser = {
-            email: sess.session.user.email || "",
-            fullName: meta?.full_name || sess.session.user.email?.split("@")[0] || "Agent",
-            role: meta?.role || "cx",
-            mode: "supabase",
-          };
-          setAuthUser(u);
-          setRole(u.role);
-          setAuthChecked(true);
+          applySession(sess.session.user);
           return;
         }
       }
@@ -120,7 +135,17 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
       }
       setAuthChecked(true);
     };
+
     checkSession();
+
+    if (sb) {
+      const { data: listener } = sb.auth.onAuthStateChange((_event, session) => {
+        if (session?.user) {
+          applySession(session.user);
+        }
+      });
+      return () => listener.subscription.unsubscribe();
+    }
   }, []);
 
   useEffect(() => {
