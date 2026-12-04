@@ -166,6 +166,22 @@ export interface EmailTemplate {
   body: string;
 }
 
+export interface QaAudit {
+  id: string;
+  agentName: string;
+  auditorName: string;
+  referenceType: "Call" | "Ticket" | "Email";
+  referenceId: string;
+  greetingScore: number;
+  kycScore: number;
+  sopScore: number;
+  communicationScore: number;
+  dispositionScore: number;
+  totalScore: number;
+  feedback: string;
+  createdAt: string;
+}
+
 export interface WorkspaceData {
   customers: Customer[];
   conversations: Conversation[];
@@ -178,4 +194,5 @@ export interface WorkspaceData {
   passwordResets: PasswordResetRequest[];
   teamAgents: TeamAgentRow[];
   emailTemplates: EmailTemplate[];
+  qaAudits: QaAudit[];
 }

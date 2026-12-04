@@ -150,11 +150,12 @@ export async function POST(req: NextRequest) {
       }
 
       case "update_ticket": {
-        const { ticketId, status, priority, escalated } = payload as {
+        const { ticketId, status, priority, escalated, assignee } = payload as {
           ticketId: string;
           status?: TicketStatus;
           priority?: TicketPriority;
           escalated?: boolean;
+          assignee?: string;
         };
         const tkt = data.tickets.find((t) => t.id === ticketId);
         if (tkt) {
@@ -172,6 +173,10 @@ export async function POST(req: NextRequest) {
             tkt.priority = priority;
             tkt.history.push({ id: `h-${Date.now()}`, action: `Priority changed to ${priority}`, actor: "Ananya (You)", timestamp: ts });
           }
+          if (assignee && assignee !== tkt.assignee) {
+            tkt.assignee = assignee;
+            tkt.history.push({ id: `h-${Date.now()}`, action: `Reassigned to ${assignee}`, actor: "Team Lead", timestamp: ts });
+          }
           if (typeof escalated === "boolean" && escalated !== tkt.escalated) {
             tkt.escalated = escalated;
             tkt.history.push({
@@ -182,6 +187,53 @@ export async function POST(req: NextRequest) {
             });
           }
         }
+        break;
+      }
+
+      case "add_qa_audit": {
+        const {
+          agentName,
+          referenceType,
+          referenceId,
+          greetingScore,
+          kycScore,
+          sopScore,
+          communicationScore,
+          dispositionScore,
+          feedback,
+        } = payload as {
+          agentName: string;
+          referenceType: "Call" | "Ticket" | "Email";
+          referenceId: string;
+          greetingScore: number;
+          kycScore: number;
+          sopScore: number;
+          communicationScore: number;
+          dispositionScore: number;
+          feedback: string;
+        };
+        const total =
+          Number(greetingScore) +
+          Number(kycScore) +
+          Number(sopScore) +
+          Number(communicationScore) +
+          Number(dispositionScore);
+        if (!data.qaAudits) data.qaAudits = [];
+        data.qaAudits.unshift({
+          id: `qa-${Date.now()}`,
+          agentName: agentName || "Ananya (You)",
+          auditorName: "Rohan Das (Team Lead)",
+          referenceType: referenceType || "Ticket",
+          referenceId: referenceId || "#1024",
+          greetingScore: Number(greetingScore),
+          kycScore: Number(kycScore),
+          sopScore: Number(sopScore),
+          communicationScore: Number(communicationScore),
+          dispositionScore: Number(dispositionScore),
+          totalScore: total,
+          feedback: feedback || "Reviewed in QA Audit.",
+          createdAt: "Just now",
+        });
         break;
       }
 

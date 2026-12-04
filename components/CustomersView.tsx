@@ -17,13 +17,29 @@ import { Customer, WorkspaceData } from "@/lib/types";
 
 interface CustomersViewProps {
   data: WorkspaceData;
+  selectedCustomerId?: string | null;
   onAction: (action: string, payload: Record<string, unknown>) => Promise<void>;
   onStartCall: (customer: Customer) => void;
+  onOpenTicket?: (ticketId: string) => void;
+  onOpenConv?: (convId: string) => void;
 }
 
-export function CustomersView({ data, onAction, onStartCall }: CustomersViewProps) {
+export function CustomersView({
+  data,
+  selectedCustomerId,
+  onAction,
+  onStartCall,
+  onOpenTicket,
+  onOpenConv,
+}: CustomersViewProps) {
   const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState(data.customers[0]?.id || "");
+  const [selectedId, setSelectedId] = useState(
+    selectedCustomerId || data.customers[0]?.id || ""
+  );
+
+  React.useEffect(() => {
+    if (selectedCustomerId) setSelectedId(selectedCustomerId);
+  }, [selectedCustomerId]);
   const [showAdd, setShowAdd] = useState(false);
 
   const [name, setName] = useState("");
@@ -260,13 +276,18 @@ export function CustomersView({ data, onAction, onStartCall }: CustomersViewProp
                   </div>
                   <div className="space-y-2">
                     {customerTickets.map((t) => (
-                      <div key={t.id} className="rounded-xl bg-slate-50 p-2.5 text-xs">
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onOpenTicket?.(t.id)}
+                        className="w-full rounded-xl bg-slate-50 p-2.5 text-left text-xs transition hover:bg-indigo-50"
+                      >
                         <div className="flex justify-between font-semibold">
                           <span>#{t.ticketNumber} · {t.priority}</span>
                           <span className="text-indigo-600">{t.status}</span>
                         </div>
                         <div className="mt-0.5 text-slate-700">{t.subject}</div>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -286,13 +307,18 @@ export function CustomersView({ data, onAction, onStartCall }: CustomersViewProp
                       </div>
                     ))}
                     {customerConvs.map((cv) => (
-                      <div key={cv.id} className="rounded-xl bg-indigo-50/60 p-2.5 text-xs">
+                      <button
+                        key={cv.id}
+                        type="button"
+                        onClick={() => onOpenConv?.(cv.id)}
+                        className="w-full rounded-xl bg-indigo-50/60 p-2.5 text-left text-xs transition hover:bg-indigo-100/70"
+                      >
                         <div className="flex justify-between font-semibold text-indigo-900">
                           <span>{cv.channel.toUpperCase()}</span>
                           <span>{cv.status}</span>
                         </div>
                         <div className="mt-0.5 text-indigo-800">{cv.subject}</div>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 </div>
