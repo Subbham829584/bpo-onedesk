@@ -14,7 +14,6 @@ import {
   ShieldCheck,
   PhoneCall,
   Inbox,
-  CheckCircle2,
   Database,
   KeyRound,
   ArrowLeft,
@@ -76,7 +75,6 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<AgentRole>("process");
   const [otpCode, setOtpCode] = useState("");
-  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,13 +94,15 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
     const json = (await res.json()) as {
       sent?: boolean;
       error?: string;
-      devPreviewOtp?: string;
+      message?: string;
     };
     if (!res.ok || !json.sent) {
       throw new Error(json.error || "Failed to send verification code.");
     }
-    setDevPreviewOtp(json.devPreviewOtp || null);
-    setInfo(`We sent a 6-digit verification code to ${email}. Enter it below to continue.`);
+    setInfo(
+      json.message ||
+        `We sent a 6-digit verification code to ${email}. Please check your inbox.`
+    );
     setStep("verify_otp");
   };
 
@@ -110,7 +110,6 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
     e.preventDefault();
     setError(null);
     setInfo(null);
-    setDevPreviewOtp(null);
     setLoading(true);
 
     const sb = getBrowserSupabase();
@@ -505,18 +504,6 @@ export function AuthScreen({ supabaseReady, onAuthenticated }: AuthScreenProps) 
                   {info || `Enter the 6-digit verification code sent to ${email}.`}
                 </p>
               </div>
-
-              {devPreviewOtp && (
-                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <div>
-                    <div className="font-bold">Local Dev Verification Code: {devPreviewOtp}</div>
-                    <div className="text-[11px] text-amber-800">
-                      (Once Supabase URL &amp; Anon Key are added in .env.local, Supabase sends this directly to your email inbox.)
-                    </div>
-                  </div>
-                </div>
-              )}
 
               {error && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
