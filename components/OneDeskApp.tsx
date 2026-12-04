@@ -19,6 +19,7 @@ import {
   Pause,
   Play,
   X,
+  LogOut,
 } from "lucide-react";
 import {
   AgentRole,
@@ -26,9 +27,10 @@ import {
   CallDisposition,
   Conversation,
   Customer,
-  Ticket,
   WorkspaceData,
 } from "@/lib/types";
+import { getBrowserSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { AuthScreen, AuthUser } from "./AuthScreen";
 import { DashboardView, NavTab } from "./DashboardView";
 import { InboxView } from "./InboxView";
 import { CallingView } from "./CallingView";
@@ -43,6 +45,8 @@ interface OneDeskAppProps {
 }
 
 export function OneDeskApp({ initialData }: OneDeskAppProps) {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [data, setData] = useState<WorkspaceData>(initialData);
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [role, setRole] = useState<AgentRole>("cx");
@@ -66,6 +70,42 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
   const [composeCustId, setComposeCustId] = useState(initialData.customers[0]?.id || "");
   const [composeSubject, setComposeSubject] = useState("");
   const [composeBody, setComposeBody] = useState("");
+
+  useEffect(() => {
+    const checkSession = async () => {
+      const sb = getBrowserSupabase();
+      if (sb) {
+        const { data: sess } = await sb.auth.getSession();
+        if (sess.session?.user) {
+          const meta = sess.session.user.user_metadata as
+            | { full_name?: string; role?: AgentRole }
+            | undefined;
+          const u: AuthUser = {
+            email: sess.session.user.email || "",
+            fullName: meta?.full_name || sess.session.user.email?.split("@")[0] || "Agent",
+            role: meta?.role || "cx",
+            mode: "supabase",
+          };
+          setAuthUser(u);
+          setRole(u.role);
+          setAuthChecked(true);
+          return;
+        }
+      }
+      const saved = sessionStorage.getItem("bpo_onedesk_auth");
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved) as AuthUser;
+          setAuthUser(parsed);
+          setRole(parsed.role);
+        } catch {
+          // ignore
+        }
+      }
+      setAuthChecked(true);
+    };
+    checkSession();
+  }, []);
 
   useEffect(() => {
     fetch("/api/workspace")
@@ -190,6 +230,40 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
           .map((e) => ({ label: `Error: ${e.code} — ${e.title}`, tab: "tech" as NavTab })),
       ].slice(0, 5)
     : [];
+
+  const handleAuthenticated = (user: AuthUser) => {
+    setAuthUser(user);
+    setRole(user.role);
+    if (user.role === "tech") setActiveTab("tech");
+    else if (user.role === "process") setActiveTab("notes");
+    else if (user.role === "tl") setActiveTab("analytics");
+    else setActiveTab("dashboard");
+    sessionStorage.setItem("bpo_onedesk_auth", JSON.stringify(user));
+  };
+
+  const handleSignOut = async () => {
+    const sb = getBrowserSupabase();
+    if (sb) await sb.auth.signOut();
+    sessionStorage.removeItem("bpo_onedesk_auth");
+    setAuthUser(null);
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-xs font-semibold text-indigo-200">
+        Loading BPO OneDesk...
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        supabaseReady={isSupabaseConfigured()}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-slate-100 text-slate-900">
@@ -323,6 +397,21 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
               <option value="Break">● On Break</option>
               <option value="Busy">● Busy / Wrap-up</option>
             </select>
+
+            <div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs sm:flex">
+              <span className="font-semibold text-slate-800">{authUser.fullName}</span>
+              <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-700">
+                {authUser.mode}
+              </span>
+            </div>
+
+            <button
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+              title="Sign Out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
           </div>
         </header>
 

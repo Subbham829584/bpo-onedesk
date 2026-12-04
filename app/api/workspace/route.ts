@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readWorkspaceData, writeWorkspaceData } from "@/lib/store";
+import { readFromSupabase, syncActionToSupabase } from "@/lib/supabase-db";
 import { SEED_DATA } from "@/lib/seed";
 import {
   CallDisposition,
@@ -9,7 +10,8 @@ import {
 } from "@/lib/types";
 
 export async function GET() {
-  const data = readWorkspaceData();
+  const sbData = await readFromSupabase();
+  const data = sbData || readWorkspaceData();
   return NextResponse.json(data);
 }
 
@@ -334,6 +336,7 @@ export async function POST(req: NextRequest) {
     }
 
     const updated = writeWorkspaceData(data);
+    await syncActionToSupabase(action, payload, updated);
     return NextResponse.json(updated);
   } catch (err) {
     console.error("Workspace API error:", err);
