@@ -575,6 +575,7 @@ export function OneDeskApp({ initialData }: OneDeskAppProps) {
             <DashboardView
               data={data}
               role={role}
+              agentName={authUser.fullName}
               onNavigate={setActiveTab}
               onStartCall={(c) => {
                 handleStartCall(c);
