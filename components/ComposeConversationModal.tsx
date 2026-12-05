@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { createConversation } from "@/app/actions/conversations";
 import { CHANNELS, PRIORITIES, type ChannelType, type TicketPriority } from "@/lib/types";
 import { Button, Field, Input, Modal, Notice, Select, Textarea } from "./ui";
@@ -25,7 +25,11 @@ export function ComposeConversationModal({
   const [assignedTo, setAssignedTo] = useState<string>(me.id);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  // Reset the form each time the modal opens (not on every data refresh, which
+  // would wipe a draft in progress).
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (open) {
       setCustomerId(initialCustomerId ?? data.customers[0]?.id ?? "");
       setSubject("");
@@ -33,7 +37,7 @@ export function ComposeConversationModal({
       setFrom("agent");
       setAssignedTo(me.id);
     }
-  }, [open, initialCustomerId, data.customers, me.id]);
+  }
 
   const customer = data.customers.find((c) => c.id === customerId);
   const willEmail = channel === "email" && from === "agent";

@@ -38,13 +38,14 @@ export default async function HomePage() {
   if (!me || !me.isActive) redirect("/auth/signout?reason=inactive");
   if (!me.passwordSet) redirect("/set-password");
 
+  let data: Awaited<ReturnType<typeof loadWorkspace>>;
   try {
-    const data = await loadWorkspace(session.supabase, me);
-    return <OneDeskApp data={data} />;
+    data = await loadWorkspace(session.supabase, me);
   } catch (err) {
     if (err instanceof WorkspaceLoadError) {
       return <SetupRequired title="Couldn't load the workspace" detail={err.message} steps={MIGRATION_STEPS} />;
     }
     throw err;
   }
+  return <OneDeskApp data={data} />;
 }

@@ -657,14 +657,15 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
 
 function FloatingCallBar() {
   const { activeCall, tab, navigate } = useWorkspace();
-  const [, force] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!activeCall) return;
-    const t = setInterval(() => force((n) => n + 1), 1000);
+    const tick = () => setNowMs(Date.now());
+    const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, [activeCall]);
   if (!activeCall || tab === "calls") return null;
-  const seconds = Math.round((Date.now() - activeCall.startedAt) / 1000);
+  const seconds = Math.max(0, Math.round((nowMs - activeCall.startedAt) / 1000));
   return (
     <div className="fixed bottom-5 right-5 z-40 w-72 rounded-2xl border border-indigo-500/40 bg-slate-950 p-4 text-white shadow-2xl">
       <div className="flex items-center justify-between text-xs">
