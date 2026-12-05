@@ -1,228 +1,511 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
-  Sparkles,
-  Copy,
-  Check,
-  Users,
-  Award,
   Clock,
-  CheckCircle2,
+  Copy,
+  Mail,
+  PhoneCall,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  Ticket as TicketIcon,
+  Users,
 } from "lucide-react";
-import { WorkspaceData } from "@/lib/types";
+import { getAnalytics } from "@/app/actions/analytics";
+import { aiShiftSummary } from "@/app/actions/ai";
+import type { ActivityDay, AgentStatus, AnalyticsData } from "@/lib/types";
+import { ROLE_LABELS } from "@/lib/types";
+import { browserTimeZone, cn, daysAgoIso, formatDuration, startOfTodayIso } from "@/lib/format";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  EmptyState,
+  Notice,
+  PageHeader,
+  SearchInput,
+  Skeleton,
+  SortButton,
+  StatCard,
+  Tabs,
+} from "./ui";
+import { useWorkspace } from "./workspace-context";
 
-interface AnalyticsViewProps {
-  data: WorkspaceData;
-  onCallAi: (task: string, input: Record<string, unknown>) => Promise<string>;
+// ---------------------------------------------------------------- data hook (shared with DashboardView)
+
+export type AnalyticsRange = "today" | "7d" | "30d";
+
+const RANGE_LABEL: Record<AnalyticsRange, string> = { today: "Today", "7d": "Last 7 days", "30d": "Last 30 days" };
+
+/**
+ * Loads analytics from the Postgres reporting RPCs. `loading` is true only when
+ * the query itself changes; `reloadKey` changes (e.g. realtime refreshes)
+ * refetch silently in the background so the UI doesn't flash.
+ */
+export function useAnalytics({
+  range,
+  agentId,
+  reloadKey,
+}: {
+  range: AnalyticsRange;
+  agentId: string | null;
+  reloadKey: string;
+}) {
+  const queryKey = `${range}|${agentId ?? "team"}`;
+  const [state, setState] = useState<{ queryKey: string; data: AnalyticsData | null; error: string | null } | null>(null);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const since = range === "today" ? startOfTodayIso() : daysAgoIso(range === "7d" ? 7 : 30);
+    const days = range === "30d" ? 30 : 7;
+    const settle = (data: AnalyticsData | null, error: string | null) => {
+      if (cancelled) return;
+      setState((prev) => ({
+        queryKey,
+        // Keep the last good numbers if a background refresh fails.
+        data: data ?? (prev?.queryKey === queryKey ? prev.data : null),
+        error,
+      }));
+    };
+    getAnalytics({ since, days, tz: browserTimeZone(), agentId })
+      .then((res) => (res.ok ? settle(res.data, null) : settle(null, res.error)))
+      .catch(() => settle(null, "Couldn't reach the server to load analytics. Check your connection and retry."));
+    return () => {
+      cancelled = true;
+    };
+  }, [queryKey, range, agentId, reloadKey, nonce]);
+
+  const current = state?.queryKey === queryKey ? state : null;
+  return {
+    data: current?.data ?? null,
+    error: current?.error ?? null,
+    loading: !current,
+    retry: () => setNonce((n) => n + 1),
+  };
 }
 
-export function AnalyticsView({ data, onCallAi }: AnalyticsViewProps) {
-  const [shiftSummary, setShiftSummary] = useState("");
-  const [generating, setGenerating] = useState(false);
-  const [copied, setCopied] = useState(false);
+// ---------------------------------------------------------------- chart (single-series bars, used as small multiples)
 
-  const me = data.teamAgents[0];
-  const resolvedCount = data.tickets.filter((t) => t.status === "Resolved").length;
-  const pendingCount = data.tickets.filter((t) => t.status !== "Resolved").length;
+function dayLabel(day: string, opts: Intl.DateTimeFormatOptions) {
+  const d = new Date(`${day}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString(undefined, opts);
+}
 
-  const handleGenerateShiftSummary = async () => {
-    setGenerating(true);
-    const res = await onCallAi("shift_summary", {});
-    setShiftSummary(res);
-    setGenerating(false);
-  };
-
-  const handleCopy = () => {
-    if (!shiftSummary) return;
-    navigator.clipboard.writeText(shiftSummary);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
-  const weeklyTrend = [
-    { day: "Mon", calls: 10, emails: 22, tickets: 7 },
-    { day: "Tue", calls: 14, emails: 26, tickets: 9 },
-    { day: "Wed", calls: 11, emails: 24, tickets: 8 },
-    { day: "Thu", calls: 15, emails: 30, tickets: 11 },
-    { day: "Today", calls: me.callsHandled, emails: me.emailsHandled, tickets: resolvedCount + pendingCount },
-  ];
+export function TrendBars({
+  title,
+  unit,
+  days,
+  pick,
+  height = 120,
+  className,
+}: {
+  title: string;
+  /** Singular/plural noun used in hover text, e.g. ["call", "calls"]. */
+  unit: [string, string];
+  days: ActivityDay[];
+  pick: (d: ActivityDay) => number;
+  height?: number;
+  className?: string;
+}) {
+  const [hover, setHover] = useState<number | null>(null);
+  const values = days.map(pick);
+  const max = Math.max(0, ...values);
+  const total = values.reduce((a, b) => a + b, 0);
+  const shown = hover !== null ? days[hover] : null;
+  const fmt = (n: number) => `${n.toLocaleString()} ${n === 1 ? unit[0] : unit[1]}`;
+  const tickIdx = days.length <= 7 ? days.map((_, i) => i) : [0, Math.floor((days.length - 1) / 2), days.length - 1];
 
   return (
-    <div className="space-y-6">
-      {/* KPI Summary Row */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-semibold text-slate-500">Calls Handled</div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">{me.callsHandled}</div>
-          <div className="mt-1 text-[11px] text-emerald-600 font-medium">+12% vs avg</div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-semibold text-slate-500">Emails Handled</div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">{me.emailsHandled}</div>
-          <div className="mt-1 text-[11px] text-indigo-600 font-medium">Omnichannel</div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-semibold text-slate-500">Tickets Resolved</div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">{resolvedCount}</div>
-          <div className="mt-1 text-[11px] text-amber-600 font-medium">{pendingCount} pending</div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center gap-1 text-xs font-semibold text-slate-500">
-            <Clock className="h-3.5 w-3.5" /> Avg Handling Time
-          </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">
-            {Math.floor(me.ahtSec / 60)}m {me.ahtSec % 60}s
-          </div>
-          <div className="mt-1 text-[11px] text-emerald-600 font-medium">Target &lt; 4m 00s</div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center gap-1 text-xs font-semibold text-slate-500">
-            <Award className="h-3.5 w-3.5" /> FCR & CSAT
-          </div>
-          <div className="mt-2 text-2xl font-bold text-emerald-700">
-            {me.fcrPercent}% · {me.csat}★
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">First Contact Resolution</div>
+    <figure className={cn("min-w-0", className)} aria-label={`${title}: ${fmt(total)} over ${days.length} days`}>
+      <figcaption className="mb-2 flex items-baseline justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-700">{title}</span>
+        <span className="text-[11px] tabular-nums text-slate-500" aria-live="polite">
+          {shown ? `${dayLabel(shown.day, { weekday: "short", day: "numeric", month: "short" })}: ${fmt(values[hover!]!)}` : `Total ${fmt(total)}`}
+        </span>
+      </figcaption>
+      <div className="relative" style={{ height }}>
+        {/* recessive gridlines: baseline + max */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-slate-200" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 border-t border-slate-300" />
+        <span className="pointer-events-none absolute -top-2 right-0 bg-white pl-1 text-[10px] tabular-nums text-slate-400">
+          {max}
+        </span>
+        <div className="absolute inset-0 flex items-end gap-[2px] pr-6" onMouseLeave={() => setHover(null)}>
+          {days.map((d, i) => {
+            const v = values[i]!;
+            const pct = max > 0 ? (v / max) * 100 : 0;
+            return (
+              <div
+                key={d.day}
+                className="group flex h-full min-w-0 flex-1 cursor-default items-end"
+                onMouseEnter={() => setHover(i)}
+                onFocus={() => setHover(i)}
+                onBlur={() => setHover(null)}
+                tabIndex={0}
+                role="img"
+                aria-label={`${dayLabel(d.day, { weekday: "long", day: "numeric", month: "long" })}: ${fmt(v)}`}
+                title={`${dayLabel(d.day, { day: "numeric", month: "short" })}: ${fmt(v)}`}
+              >
+                <div
+                  className={cn(
+                    "mx-auto w-full max-w-[28px] rounded-t-[4px] transition-colors",
+                    v === 0 ? "bg-slate-200" : hover === i ? "bg-indigo-700" : "bg-indigo-500"
+                  )}
+                  style={{ height: v === 0 ? 2 : `${Math.max(pct, 3)}%` }}
+                />
+              </div>
+            );
+          })}
         </div>
       </div>
+      <div className="relative mt-1 h-3.5 pr-6 text-[10px] text-slate-400">
+        <div className="flex gap-[2px]">
+          {days.map((d, i) => (
+            <span key={d.day} className="min-w-0 flex-1 truncate text-center">
+              {tickIdx.includes(i) ? dayLabel(d.day, days.length <= 7 ? { weekday: "short" } : { day: "numeric", month: "short" }) : ""}
+            </span>
+          ))}
+        </div>
+      </div>
+    </figure>
+  );
+}
 
-      {/* Chart + AI Shift Summary */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-indigo-600" />
-              <h2 className="text-base font-bold text-slate-900">Weekly Productivity Trend</h2>
-            </div>
-            <div className="flex items-center gap-3 text-[11px] font-medium">
-              <span className="flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-indigo-600" /> Emails
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Calls
-              </span>
-            </div>
-          </div>
+// ---------------------------------------------------------------- view
 
-          <div className="flex h-48 items-end justify-between gap-3 pt-4">
-            {weeklyTrend.map((d) => (
-              <div key={d.day} className="flex flex-1 flex-col items-center gap-2">
-                <div className="flex w-full items-end justify-center gap-1.5 h-36">
-                  <div
-                    style={{ height: `${Math.min(100, d.emails * 3)}%` }}
-                    className="w-5 rounded-t-md bg-indigo-600 transition-all"
-                    title={`Emails: ${d.emails}`}
-                  />
-                  <div
-                    style={{ height: `${Math.min(100, d.calls * 5)}%` }}
-                    className="w-5 rounded-t-md bg-emerald-500 transition-all"
-                    title={`Calls: ${d.calls}`}
-                  />
-                </div>
-                <span className="text-xs font-semibold text-slate-600">{d.day}</span>
+const STATUS_TONE: Record<AgentStatus, "emerald" | "indigo" | "amber" | "rose" | "slate"> = {
+  Online: "emerald",
+  "On Call": "indigo",
+  Break: "amber",
+  Busy: "rose",
+  Offline: "slate",
+};
+
+type SortKey = "name" | "calls" | "aht" | "resolved" | "replies" | "tickets" | "qa";
+
+export function AnalyticsView() {
+  const ws = useWorkspace();
+  const [range, setRange] = useState<AnalyticsRange>("today");
+  const { data, error, loading, retry } = useAnalytics({ range, agentId: null, reloadKey: ws.data.loadedAt });
+
+  const [query, setQuery] = useState("");
+  const [sortKey, setSortKey] = useState<SortKey>("calls");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+
+  const [summary, setSummary] = useState<string | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+
+  const kpi = useMemo(() => {
+    if (!data) return null;
+    const m = data.metrics;
+    const calls = m.reduce((a, r) => a + r.calls, 0);
+    const aht = calls > 0 ? m.reduce((a, r) => a + r.avgCallSec * r.calls, 0) / calls : 0;
+    const resolvedPct = calls > 0 ? m.reduce((a, r) => a + r.resolvedCallPct * r.calls, 0) / calls : 0;
+    const replies = m.reduce((a, r) => a + r.emailsSent, 0);
+    const tickets = m.reduce((a, r) => a + r.ticketsResolved, 0);
+    const slaPct = data.sla.resolvedTotal > 0 ? (data.sla.resolvedWithinSla / data.sla.resolvedTotal) * 100 : null;
+    return { calls, aht, resolvedPct, replies, tickets, slaPct };
+  }, [data]);
+
+  const liveStatus = useMemo(() => new Map(ws.data.agents.map((a) => [a.id, a.status])), [ws.data.agents]);
+
+  const rows = useMemo(() => {
+    if (!data) return [];
+    const q = query.trim().toLowerCase();
+    const filtered = data.metrics.filter(
+      (r) => !q || r.fullName.toLowerCase().includes(q) || ROLE_LABELS[r.role]?.toLowerCase().includes(q)
+    );
+    const val = (r: (typeof filtered)[number]): number | string => {
+      switch (sortKey) {
+        case "name":
+          return r.fullName.toLowerCase();
+        case "calls":
+          return r.calls;
+        case "aht":
+          return r.avgCallSec;
+        case "resolved":
+          return r.resolvedCallPct;
+        case "replies":
+          return r.emailsSent;
+        case "tickets":
+          return r.ticketsResolved;
+        case "qa":
+          return r.qaAvg ?? -1;
+      }
+    };
+    return [...filtered].sort((a, b) => {
+      const va = val(a);
+      const vb = val(b);
+      const cmp = va < vb ? -1 : va > vb ? 1 : 0;
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+  }, [data, query, sortKey, sortDir]);
+
+  const onSort = (k: SortKey) => {
+    if (k === sortKey) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    else {
+      setSortKey(k);
+      setSortDir(k === "name" ? "asc" : "desc");
+    }
+  };
+
+  const generateSummary = async () => {
+    setSummaryLoading(true);
+    const res = await ws.run(() => aiShiftSummary(startOfTodayIso()));
+    setSummaryLoading(false);
+    if (res.ok) setSummary(res.data);
+  };
+
+  const copySummary = async () => {
+    if (!summary) return;
+    try {
+      await navigator.clipboard.writeText(summary);
+      ws.toast.success("Report copied to clipboard.");
+    } catch {
+      ws.toast.error("Couldn't access the clipboard. Select the text and copy it manually.");
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-7xl">
+      <PageHeader
+        title="Analytics"
+        subtitle="Live team performance computed from logged calls, replies, tickets and QA audits."
+        actions={
+          <>
+            <Tabs
+              value={range}
+              onChange={setRange}
+              options={(["today", "7d", "30d"] as const).map((r) => ({ value: r, label: RANGE_LABEL[r] }))}
+            />
+            <Button variant="secondary" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={retry} disabled={loading}>
+              Refresh
+            </Button>
+          </>
+        }
+      />
+
+      {error && (
+        <Notice tone="rose" title="Analytics couldn't be loaded" className="mb-4">
+          {error}{" "}
+          <button type="button" onClick={retry} className="font-semibold underline">
+            Try again
+          </button>
+        </Notice>
+      )}
+
+      {/* KPI row */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <StatCard label="Calls logged" value={kpi?.calls.toLocaleString() ?? "—"} loading={loading} icon={<PhoneCall className="h-3.5 w-3.5" />} />
+        <StatCard
+          label="Avg handle time"
+          value={kpi && kpi.calls > 0 ? formatDuration(kpi.aht) : "—"}
+          sub={kpi && kpi.calls === 0 ? "No calls in range" : "Weighted by calls"}
+          loading={loading}
+          tone="sky"
+          icon={<Clock className="h-3.5 w-3.5" />}
+        />
+        <StatCard
+          label="Calls resolved"
+          value={kpi && kpi.calls > 0 ? `${Math.round(kpi.resolvedPct)}%` : "—"}
+          sub="First-contact disposition"
+          loading={loading}
+          tone="emerald"
+          icon={<Target className="h-3.5 w-3.5" />}
+        />
+        <StatCard label="Replies sent" value={kpi?.replies.toLocaleString() ?? "—"} loading={loading} tone="violet" icon={<Mail className="h-3.5 w-3.5" />} />
+        <StatCard label="Tickets resolved" value={kpi?.tickets.toLocaleString() ?? "—"} loading={loading} tone="teal" icon={<TicketIcon className="h-3.5 w-3.5" />} />
+        <StatCard
+          label="SLA compliance"
+          value={kpi?.slaPct != null ? `${Math.round(kpi.slaPct)}%` : "—"}
+          sub={
+            data
+              ? `${data.sla.openBreached} of ${data.sla.openTotal} open breached`
+              : undefined
+          }
+          loading={loading}
+          tone={data && data.sla.openBreached > 0 ? "rose" : "emerald"}
+          icon={<ShieldCheck className="h-3.5 w-3.5" />}
+        />
+      </div>
+
+      <div className="mt-5 grid gap-5 xl:grid-cols-3">
+        {/* Trend */}
+        <Card className="xl:col-span-2">
+          <CardHeader
+            title="Activity trend"
+            subtitle={
+              <span suppressHydrationWarning>
+                Daily totals for the team · {range === "30d" ? "last 30 days" : "last 7 days"} ({browserTimeZoneLabel()})
+              </span>
+            }
+            icon={<BarChart3 className="h-4 w-4" />}
+          />
+          <div className="p-5">
+            {loading ? (
+              <div className="grid gap-6 md:grid-cols-3">
+                {[0, 1, 2].map((i) => (
+                  <Skeleton key={i} className="h-36 w-full" />
+                ))}
               </div>
+            ) : !data || data.trend.length === 0 ? (
+              <EmptyState icon={<BarChart3 className="h-5 w-5" />} title="No activity data" description="Trend data appears once calls, replies or tickets are logged." />
+            ) : (
+              <div className="grid gap-6 md:grid-cols-3">
+                <TrendBars title="Calls logged" unit={["call", "calls"]} days={data.trend} pick={(d) => d.calls} />
+                <TrendBars title="Customer replies" unit={["reply", "replies"]} days={data.trend} pick={(d) => d.messages} />
+                <TrendBars title="Tickets resolved" unit={["ticket", "tickets"]} days={data.trend} pick={(d) => d.ticketsResolved} />
+              </div>
+            )}
+          </div>
+        </Card>
+
+        {/* AI shift report */}
+        <Card className="flex flex-col">
+          <CardHeader
+            title="My end-of-shift report"
+            subtitle="AI-written handover from your real activity today."
+            icon={<Sparkles className="h-4 w-4" />}
+            actions={
+              summary ? (
+                <Button variant="ghost" size="xs" icon={<Copy className="h-3 w-3" />} onClick={copySummary}>
+                  Copy
+                </Button>
+              ) : undefined
+            }
+          />
+          <div className="flex flex-1 flex-col gap-3 p-5">
+            {!ws.data.features.ai ? (
+              <Notice tone="amber" title="AI assistant not configured">
+                Set <code className="font-mono">GEMINI_API_KEY</code> on the server to enable AI shift reports.
+              </Notice>
+            ) : summary ? (
+              <pre className="max-h-72 flex-1 overflow-y-auto whitespace-pre-wrap rounded-xl bg-slate-50 p-3 font-sans text-xs leading-relaxed text-slate-700">
+                {summary}
+              </pre>
+            ) : (
+              <p className="text-xs leading-relaxed text-slate-500">
+                Summarises your calls, replies, resolved tickets, open queue and today&apos;s handover notes. Nothing is
+                invented — if there&apos;s no activity, the report says so.
+              </p>
+            )}
+            <Button
+              variant={summary ? "secondary" : "primary"}
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+              onClick={generateSummary}
+              loading={summaryLoading}
+              disabled={!ws.data.features.ai}
+              className="self-start"
+            >
+              {summary ? "Regenerate" : "Generate report"}
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      {/* Floor board */}
+      <Card className="mt-5">
+        <CardHeader
+          title="Team floor board"
+          subtitle={`${RANGE_LABEL[range]} · status is live`}
+          icon={<Users className="h-4 w-4" />}
+          actions={<SearchInput value={query} onChange={setQuery} placeholder="Search agents…" className="w-56" />}
+        />
+        {loading ? (
+          <div className="space-y-2 p-5">
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-9 w-full" />
             ))}
           </div>
-        </div>
-
-        {/* AI Shift Summary Generator */}
-        <div className="lg:col-span-6 rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50 to-white p-5 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-base font-bold text-indigo-950">
-              <Sparkles className="h-4 w-4 text-indigo-600" /> AI Shift Summary Report
-            </div>
-            <button
-              onClick={handleGenerateShiftSummary}
-              disabled={generating}
-              className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {generating ? "Generating..." : "Generate EOD Report"}
-            </button>
-          </div>
-          <p className="text-xs text-indigo-900/75">
-            Automatically compiles your calls, emails, resolved tickets, KPIs, and pending handovers into a ready-to-submit shift report.
-          </p>
-
-          {shiftSummary ? (
-            <div className="relative rounded-xl border border-indigo-200 bg-white p-4 text-xs whitespace-pre-line leading-relaxed text-slate-800">
-              <button
-                onClick={handleCopy}
-                className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
-              >
-                {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                {copied ? "Copied" : "Copy"}
-              </button>
-              {shiftSummary}
-            </div>
-          ) : (
-            <div className="flex h-32 items-center justify-center rounded-xl border border-dashed border-indigo-200 text-xs text-indigo-400">
-              Click &ldquo;Generate EOD Report&rdquo; to create your AI shift handover summary
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Team Leader Live Agent Board */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-base font-bold text-slate-900">Team Leader Live Floor Board</h2>
-          </div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-            <CheckCircle2 className="h-3.5 w-3.5" /> 94% SLA Compliance
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2.5 pr-4 font-semibold">Agent</th>
-                <th className="py-2.5 pr-4 font-semibold">Role</th>
-                <th className="py-2.5 pr-4 font-semibold">Status</th>
-                <th className="py-2.5 pr-4 font-semibold">Calls</th>
-                <th className="py-2.5 pr-4 font-semibold">Emails</th>
-                <th className="py-2.5 pr-4 font-semibold">Tickets</th>
-                <th className="py-2.5 pr-4 font-semibold">AHT</th>
-                <th className="py-2.5 pr-4 font-semibold">FCR</th>
-                <th className="py-2.5 font-semibold">CSAT</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {data.teamAgents.map((ag) => (
-                <tr key={ag.id} className="hover:bg-slate-50">
-                  <td className="py-3 pr-4 font-bold text-slate-900">{ag.name}</td>
-                  <td className="py-3 pr-4 text-slate-600">{ag.role}</td>
-                  <td className="py-3 pr-4">
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        ag.status === "Online"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : ag.status === "On Call"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-slate-100 text-slate-600"
-                      }`}
-                    >
-                      {ag.status}
-                    </span>
-                  </td>
-                  <td className="py-3 pr-4 font-semibold">{ag.callsHandled}</td>
-                  <td className="py-3 pr-4 font-semibold">{ag.emailsHandled}</td>
-                  <td className="py-3 pr-4 font-semibold">{ag.ticketsResolved}</td>
-                  <td className="py-3 pr-4">
-                    {Math.floor(ag.ahtSec / 60)}m {ag.ahtSec % 60}s
-                  </td>
-                  <td className="py-3 pr-4 font-semibold text-emerald-700">{ag.fcrPercent}%</td>
-                  <td className="py-3 font-semibold text-amber-600">{ag.csat} ★</td>
+        ) : !data || data.metrics.length === 0 ? (
+          <EmptyState icon={<Users className="h-5 w-5" />} title="No agents to report on" description="Active agents appear here once they've signed in." />
+        ) : rows.length === 0 ? (
+          <EmptyState title="No agents match your search" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-xs">
+              <thead className="border-b border-slate-100 bg-slate-50/60 text-left text-[11px] uppercase tracking-wide">
+                <tr>
+                  <th className="px-5 py-2.5" aria-sort={ariaSort("name", sortKey, sortDir)}>
+                    <SortButton label="Agent" sortKey="name" current={sortKey} dir={sortDir} onSort={onSort} />
+                  </th>
+                  <th className="px-3 py-2.5 font-semibold text-slate-500">Status</th>
+                  {(
+                    [
+                      ["calls", "Calls"],
+                      ["aht", "AHT"],
+                      ["resolved", "Resolved %"],
+                      ["replies", "Replies"],
+                      ["tickets", "Tickets"],
+                      ["qa", "QA avg"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <th key={k} className="px-3 py-2.5 text-right" aria-sort={ariaSort(k, sortKey, sortDir)}>
+                      <SortButton label={label} sortKey={k} current={sortKey} dir={sortDir} onSort={onSort} />
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((r) => {
+                  const status = liveStatus.get(r.agentId) ?? r.status;
+                  return (
+                    <tr key={r.agentId} className={cn("hover:bg-slate-50/60", r.agentId === ws.me.id && "bg-indigo-50/30")}>
+                      <td className="px-5 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <Avatar name={r.fullName} size="sm" />
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-slate-800">
+                              {r.fullName}
+                              {r.agentId === ws.me.id && <span className="ml-1 font-normal text-slate-400">(you)</span>}
+                            </div>
+                            <div className="text-[11px] text-slate-500">{ROLE_LABELS[r.role] ?? r.role}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge tone={STATUS_TONE[status] ?? "slate"}>{status}</Badge>
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{r.calls}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{r.calls > 0 ? formatDuration(r.avgCallSec) : "—"}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{r.calls > 0 ? `${Math.round(r.resolvedCallPct)}%` : "—"}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{r.emailsSent}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{r.ticketsResolved}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {r.qaAvg != null ? (
+                          <span title={`${r.qaCount ?? 0} audit${r.qaCount === 1 ? "" : "s"}`}>{Math.round(r.qaAvg)}</span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {data && !ws.isTeamLead && (
+          <p className="border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-500">
+            QA averages are only visible for your own audits. Team Leaders see the full team.
+          </p>
+        )}
+      </Card>
     </div>
   );
+}
+
+function ariaSort(k: SortKey, current: SortKey, dir: "asc" | "desc"): "ascending" | "descending" | "none" {
+  if (k !== current) return "none";
+  return dir === "asc" ? "ascending" : "descending";
+}
+
+function browserTimeZoneLabel() {
+  return browserTimeZone().replace(/_/g, " ");
 }

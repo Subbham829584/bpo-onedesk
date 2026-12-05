@@ -1,384 +1,402 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import {
-  Phone,
-  Mail,
-  Ticket as TicketIcon,
-  Clock,
-  FileText,
-  Users,
-  BookOpen,
-  Wrench,
-  TrendingUp,
+  AlarmClock,
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
-  ArrowRight,
-  Sparkles,
+  ChevronRight,
+  Clock,
+  Inbox,
+  Mail,
+  MessageSquarePlus,
+  Phone,
+  PhoneCall,
+  Pin,
+  ShieldAlert,
+  Ticket as TicketIcon,
+  UserPlus,
+  UserX,
 } from "lucide-react";
-import { AgentRole, Customer, Ticket, WorkspaceData } from "@/lib/types";
+import { ROLE_LABELS, type Ticket } from "@/lib/types";
+import { cn, formatDuration, formatRelative, slaInfo } from "@/lib/format";
+import { Badge, Button, Card, CardHeader, EmptyState, Notice, Skeleton, StatCard, priorityTone, slaTone } from "./ui";
+import { useWorkspace, type NavTab } from "./workspace-context";
+import { TrendBars, useAnalytics } from "./AnalyticsView";
 
-export type NavTab =
-  | "dashboard"
-  | "inbox"
-  | "calls"
-  | "tickets"
-  | "customers"
-  | "notes"
-  | "tech"
-  | "qa"
-  | "analytics"
-  | "profile";
-
-interface DashboardViewProps {
-  data: WorkspaceData;
-  role: AgentRole;
-  agentName: string;
-  onNavigate: (tab: NavTab) => void;
-  onStartCall: (customer: Customer) => void;
-  onOpenTicket: (ticket: Ticket) => void;
-  onQuickCompose: () => void;
-  onQuickTicket: () => void;
+interface FocusItem {
+  key: string;
+  tone: "rose" | "amber" | "indigo";
+  icon: React.ReactNode;
+  title: string;
+  detail: string;
+  onClick: () => void;
 }
 
-export function DashboardView({
-  data,
-  role,
-  agentName,
-  onNavigate,
-  onStartCall,
-  onOpenTicket,
-  onQuickCompose,
-  onQuickTicket,
-}: DashboardViewProps) {
-  const hour = new Date().getHours();
-  const greetingPrefix =
-    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  const me = data.teamAgents[0];
-  const openTickets = data.tickets.filter((t) => t.status !== "Resolved");
-  const followUps = data.conversations.filter((c) => Boolean(c.followUpAt)).length;
+function bySlaDue(a: Ticket, b: Ticket) {
+  if (!a.slaDueAt && !b.slaDueAt) return a.createdAt.localeCompare(b.createdAt);
+  if (!a.slaDueAt) return 1;
+  if (!b.slaDueAt) return -1;
+  return a.slaDueAt.localeCompare(b.slaDueAt);
+}
 
-  const roleSubtitle: Record<AgentRole, string> = {
-    cx: "AGENT WORKSPACE · CUSTOMER EXPERIENCE",
-    tech: "ENGINEER WORKSPACE · TECHNICAL SUPPORT L1/L2",
-    process: "ASSOCIATE WORKSPACE · SOPs & SHIFT OPERATIONS",
-    tl: "SUPERVISOR WORKSPACE · TEAM LEADER & SLA MONITOR",
-  };
+export function DashboardView() {
+  const ws = useWorkspace();
+  const { data, me, now, isTeamLead } = ws;
+  const analytics = useAnalytics({ range: "today", agentId: me.id, reloadKey: data.loadedAt });
+  const mine = analytics.data?.metrics.find((m) => m.agentId === me.id) ?? null;
 
-  const priorityBadge = (p: Ticket["priority"]) => {
-    switch (p) {
-      case "Critical":
-        return "bg-rose-100 text-rose-700 border-rose-200";
-      case "High":
-        return "bg-amber-100 text-amber-800 border-amber-200";
-      case "Medium":
-        return "bg-sky-100 text-sky-700 border-sky-200";
-      default:
-        return "bg-slate-100 text-slate-600 border-slate-200";
+  const derived = useMemo(() => {
+    const openTickets = data.tickets.filter((t) => t.status !== "Resolved");
+    const queue = openTickets.filter((t) => t.assignedTo === me.id || !t.assignedTo).sort(bySlaDue);
+    const myOpen = openTickets.filter((t) => t.assignedTo === me.id);
+    const breachScope = isTeamLead ? openTickets : queue;
+    const breached = breachScope.filter((t) => slaInfo(t, now).state === "breached");
+    const openConvs = data.conversations.filter((c) => c.status !== "resolved");
+    const unread = openConvs.filter((c) => c.unread);
+    const followUps = openConvs.filter(
+      (c) => c.followUpDue && new Date(c.followUpDue).getTime() <= now && (c.assignedTo === me.id || !c.assignedTo)
+    );
+    const unassignedConvs = openConvs.filter((c) => !c.assignedTo);
+    const unassignedTickets = openTickets.filter((t) => !t.assignedTo);
+    const pinned = [...data.notes]
+      .filter((n) => n.pinned || n.type === "process_update")
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 3);
+    return { queue, myOpen, breached, unread, followUps, unassignedConvs, unassignedTickets, pinned };
+  }, [data.tickets, data.conversations, data.notes, me.id, isTeamLead, now]);
+
+  const focus = useMemo<FocusItem[]>(() => {
+    const items: FocusItem[] = [];
+    const next = derived.queue.find((t) => t.slaDueAt);
+    if (next) {
+      const sla = slaInfo(next, now);
+      if (sla.state === "breached" || sla.state === "critical" || sla.state === "warning") {
+        items.push({
+          key: "sla",
+          tone: sla.state === "warning" ? "amber" : "rose",
+          icon: <ShieldAlert className="h-4 w-4" />,
+          title: `#${next.ticketNumber} · ${sla.label}`,
+          detail: `${next.subject} — ${next.customerName}`,
+          onClick: () => ws.openTicket(next.id),
+        });
+      }
     }
-  };
-
-  const statusBadge = (s: Ticket["status"]) => {
-    switch (s) {
-      case "Resolved":
-        return "bg-emerald-100 text-emerald-700";
-      case "In Progress":
-        return "bg-indigo-100 text-indigo-700";
-      case "Pending":
-        return "bg-amber-100 text-amber-700";
-      default:
-        return "bg-slate-100 text-slate-700";
+    if (derived.breached.length > 1) {
+      items.push({
+        key: "breached",
+        tone: "rose",
+        icon: <AlertTriangle className="h-4 w-4" />,
+        title: `${derived.breached.length} tickets past SLA`,
+        detail: isTeamLead ? "Across the team — reassign or escalate." : "In your queue — resolve or escalate.",
+        onClick: () => ws.navigate("tickets"),
+      });
     }
-  };
+    if (derived.followUps.length > 0) {
+      items.push({
+        key: "followups",
+        tone: "amber",
+        icon: <AlarmClock className="h-4 w-4" />,
+        title: `${derived.followUps.length} follow-up${derived.followUps.length === 1 ? "" : "s"} due`,
+        detail: derived.followUps
+          .slice(0, 2)
+          .map((c) => c.customerName)
+          .join(", "),
+        onClick: () => ws.openConversation(derived.followUps[0]!.id),
+      });
+    }
+    if (derived.unassignedConvs.length > 0) {
+      items.push({
+        key: "unassigned-convs",
+        tone: "indigo",
+        icon: <Inbox className="h-4 w-4" />,
+        title: `${derived.unassignedConvs.length} unassigned conversation${derived.unassignedConvs.length === 1 ? "" : "s"}`,
+        detail: "Pick one up from the inbox.",
+        onClick: () => ws.navigate("inbox"),
+      });
+    }
+    if (derived.unassignedTickets.length > 0) {
+      items.push({
+        key: "unassigned-tickets",
+        tone: "indigo",
+        icon: <UserX className="h-4 w-4" />,
+        title: `${derived.unassignedTickets.length} unassigned ticket${derived.unassignedTickets.length === 1 ? "" : "s"}`,
+        detail: "Claim or assign them from Tickets.",
+        onClick: () => ws.navigate("tickets"),
+      });
+    }
+    return items;
+  }, [derived, now, isTeamLead, ws]);
+
+  const hour = new Date(now).getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const firstName = me.fullName.split(/\s+/)[0] || me.fullName;
+
+  const quickActions: Array<{ label: string; icon: React.ReactNode; onClick: () => void }> = [
+    { label: "New conversation", icon: <MessageSquarePlus className="h-4 w-4" />, onClick: () => ws.openComposer() },
+    { label: "New ticket", icon: <TicketIcon className="h-4 w-4" />, onClick: () => ws.navigate("tickets") },
+    { label: "Log a call", icon: <Phone className="h-4 w-4" />, onClick: () => ws.navigate("calls") },
+    { label: "Add customer", icon: <UserPlus className="h-4 w-4" />, onClick: () => ws.navigate("customers") },
+    { label: "Knowledge base", icon: <BookOpen className="h-4 w-4" />, onClick: () => ws.navigate("notes") },
+  ];
+
+  const go = (tab: NavTab) => () => ws.navigate(tab);
 
   return (
-    <div className="space-y-6">
-      {/* Hero Banner */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-indigo-950 via-indigo-900 to-slate-900 p-6 text-white shadow-lg">
-        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold tracking-wider text-indigo-200">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              {roleSubtitle[role]}
-            </div>
-            <h1 className="mt-3 text-2xl font-bold tracking-tight md:text-3xl">
-              {greetingPrefix}, {agentName}!
-            </h1>
-            <p className="mt-1 text-sm text-indigo-200">
-              Your daily work at one place — calls, omnichannel emails, tickets, Customer 360°, SOPs & AI copilot.
+    <div className="mx-auto max-w-7xl space-y-5">
+      {/* Greeting */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900" suppressHydrationWarning>
+            {greeting}, {firstName}
+          </h1>
+          <p className="mt-0.5 text-sm text-slate-500">
+            {ROLE_LABELS[me.role]}
+            {me.department ? ` · ${me.department}` : ""}
+            {me.shift ? ` · ${me.shift}` : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {quickActions.map((a) => (
+            <Button key={a.label} variant="secondary" icon={a.icon} onClick={a.onClick}>
+              {a.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {analytics.error && (
+        <Notice tone="rose" title="Today's metrics couldn't be loaded">
+          {analytics.error}{" "}
+          <button type="button" onClick={analytics.retry} className="font-semibold underline">
+            Try again
+          </button>
+        </Notice>
+      )}
+
+      {/* My performance today */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="My calls today"
+          value={mine ? mine.calls : analytics.error ? "—" : 0}
+          sub={mine && mine.calls > 0 ? `${Math.round(mine.resolvedCallPct)}% resolved` : "No calls logged yet"}
+          loading={analytics.loading}
+          icon={<PhoneCall className="h-3.5 w-3.5" />}
+          onClick={go("calls")}
+        />
+        <StatCard
+          label="Avg call time"
+          value={mine && mine.calls > 0 ? formatDuration(mine.avgCallSec) : "—"}
+          sub="Across today's calls"
+          loading={analytics.loading}
+          tone="sky"
+          icon={<Clock className="h-3.5 w-3.5" />}
+        />
+        <StatCard
+          label="Replies sent"
+          value={mine ? mine.emailsSent : analytics.error ? "—" : 0}
+          sub="Customer-facing messages"
+          loading={analytics.loading}
+          tone="violet"
+          icon={<Mail className="h-3.5 w-3.5" />}
+          onClick={go("inbox")}
+        />
+        <StatCard
+          label="Tickets resolved"
+          value={mine ? mine.ticketsResolved : analytics.error ? "—" : 0}
+          sub="Resolved by you today"
+          loading={analytics.loading}
+          tone="emerald"
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          onClick={go("tickets")}
+        />
+      </div>
+
+      {/* Live workload */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="My open tickets" value={derived.myOpen.length} tone="indigo" icon={<TicketIcon className="h-3.5 w-3.5" />} onClick={go("tickets")} />
+        <StatCard
+          label="Unread conversations"
+          value={derived.unread.length}
+          tone="sky"
+          icon={<Inbox className="h-3.5 w-3.5" />}
+          onClick={go("inbox")}
+        />
+        <StatCard
+          label="Follow-ups due"
+          value={derived.followUps.length}
+          sub="Mine or unassigned"
+          tone={derived.followUps.length > 0 ? "amber" : "slate"}
+          icon={<AlarmClock className="h-3.5 w-3.5" />}
+          onClick={go("inbox")}
+        />
+        <StatCard
+          label="SLA breaches"
+          value={derived.breached.length}
+          sub={isTeamLead ? "Open tickets, whole team" : "In your queue"}
+          tone={derived.breached.length > 0 ? "rose" : "emerald"}
+          icon={<ShieldAlert className="h-3.5 w-3.5" />}
+          onClick={go("tickets")}
+        />
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-3">
+        {/* Work queue */}
+        <Card className="xl:col-span-2">
+          <CardHeader
+            title="My work queue"
+            subtitle="Open tickets assigned to you or unassigned, soonest SLA first."
+            icon={<TicketIcon className="h-4 w-4" />}
+            actions={
+              <Button variant="ghost" size="xs" onClick={go("tickets")}>
+                All tickets <ChevronRight className="h-3 w-3" />
+              </Button>
+            }
+          />
+          {derived.queue.length === 0 ? (
+            <EmptyState
+              icon={<CheckCircle2 className="h-5 w-5" />}
+              title="Your queue is clear"
+              description="No open tickets are assigned to you or waiting for an owner."
+            />
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {derived.queue.slice(0, 6).map((t) => {
+                const sla = slaInfo(t, now);
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      onClick={() => ws.openTicket(t.id)}
+                      className="flex w-full items-center gap-3 px-5 py-3 text-left transition hover:bg-slate-50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[11px] text-slate-400">#{t.ticketNumber}</span>
+                          <span className="truncate text-sm font-semibold text-slate-800">{t.subject}</span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
+                          <span>{t.customerName}</span>
+                          <span>·</span>
+                          <span>{t.status}</span>
+                          {!t.assignedTo && (
+                            <>
+                              <span>·</span>
+                              <span className="font-semibold text-indigo-600">Unassigned</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <Badge tone={priorityTone(t.priority)}>{t.priority}</Badge>
+                      <Badge tone={slaTone(sla.state)} className="hidden sm:inline-flex">
+                        {sla.label}
+                      </Badge>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {derived.queue.length > 6 && (
+            <p className="border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-500">
+              +{derived.queue.length - 6} more in your queue
             </p>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <div className="rounded-xl bg-white/10 px-4 py-2.5 backdrop-blur-sm">
-              <div className="text-[11px] uppercase tracking-wider text-indigo-200">AHT</div>
-              <div className="text-lg font-bold">
-                {Math.floor(me.ahtSec / 60)}m {me.ahtSec % 60}s
-              </div>
-            </div>
-            <div className="rounded-xl bg-white/10 px-4 py-2.5 backdrop-blur-sm">
-              <div className="text-[11px] uppercase tracking-wider text-indigo-200">FCR</div>
-              <div className="text-lg font-bold text-emerald-300">{me.fcrPercent}%</div>
-            </div>
-            <div className="rounded-xl bg-white/10 px-4 py-2.5 backdrop-blur-sm">
-              <div className="text-[11px] uppercase tracking-wider text-indigo-200">CSAT</div>
-              <div className="text-lg font-bold text-amber-300">{me.csat} / 5.0</div>
-            </div>
-          </div>
-        </div>
-      </div>
+          )}
+        </Card>
 
-      {/* Top KPI Cards */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <button
-          onClick={() => onNavigate("calls")}
-          className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Calls</span>
-            <div className="rounded-lg bg-emerald-50 p-2 text-emerald-600 group-hover:bg-emerald-100">
-              <Phone className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 text-3xl font-bold text-slate-900">
-            {String(me.callsHandled).padStart(2, "0")}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">Handled today · Click to dial</div>
-        </button>
-
-        <button
-          onClick={() => onNavigate("inbox")}
-          className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Emails & Chats</span>
-            <div className="rounded-lg bg-indigo-50 p-2 text-indigo-600 group-hover:bg-indigo-100">
-              <Mail className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 text-3xl font-bold text-slate-900">
-            {String(me.emailsHandled).padStart(2, "0")}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            {data.conversations.filter((c) => c.unread).length} unread in omnichannel inbox
-          </div>
-        </button>
-
-        <button
-          onClick={() => onNavigate("tickets")}
-          className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tickets</span>
-            <div className="rounded-lg bg-amber-50 p-2 text-amber-600 group-hover:bg-amber-100">
-              <TicketIcon className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 text-3xl font-bold text-slate-900">
-            {String(data.tickets.length).padStart(2, "0")}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            {openTickets.length} active · {me.ticketsResolved} resolved
-          </div>
-        </button>
-
-        <button
-          onClick={() => onNavigate("inbox")}
-          className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Follow-ups</span>
-            <div className="rounded-lg bg-rose-50 p-2 text-rose-600 group-hover:bg-rose-100">
-              <Clock className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 text-3xl font-bold text-slate-900">
-            {String(followUps).padStart(2, "0")}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">Scheduled callbacks & reminders</div>
-        </button>
-      </div>
-
-      {/* Quick Actions */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-800">Quick Actions</h2>
-          <span className="text-xs text-slate-400">One-click workspace shortcuts</span>
-        </div>
-        <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
-          <button
-            onClick={() => onStartCall(data.customers[0])}
-            className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
-          >
-            <Phone className="h-5 w-5 text-emerald-600" />
-            Call
-          </button>
-          <button
-            onClick={onQuickCompose}
-            className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-          >
-            <Mail className="h-5 w-5 text-indigo-600" />
-            Email
-          </button>
-          <button
-            onClick={onQuickTicket}
-            className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700"
-          >
-            <TicketIcon className="h-5 w-5 text-amber-600" />
-            Ticket
-          </button>
-          <button
-            onClick={() => onNavigate("notes")}
-            className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700"
-          >
-            <FileText className="h-5 w-5 text-violet-600" />
-            Notes
-          </button>
-          <button
-            onClick={() => onNavigate("customers")}
-            className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 transition hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700"
-          >
-            <Users className="h-5 w-5 text-sky-600" />
-            Customer 360°
-          </button>
-          <button
-            onClick={() => onNavigate(role === "tech" ? "tech" : "notes")}
-            className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 transition hover:border-teal-300 hover:bg-teal-50 hover:text-teal-700"
-          >
-            {role === "tech" ? (
-              <Wrench className="h-5 w-5 text-teal-600" />
-            ) : (
-              <BookOpen className="h-5 w-5 text-teal-600" />
-            )}
-            {role === "tech" ? "Tech Toolkit" : "SOPs & KB"}
-          </button>
-        </div>
-      </div>
-
-      {/* Main Split: My Work Queue + Handover/AI Insights */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">My Work Queue</h2>
-              <p className="text-xs text-slate-500">Live prioritized tickets with SLA countdowns</p>
-            </div>
-            <button
-              onClick={() => onNavigate("tickets")}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700"
-            >
-              View all tickets <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="space-y-3">
-            {data.tickets.slice(0, 5).map((tkt) => (
-              <div
-                key={tkt.id}
-                onClick={() => onOpenTicket(tkt)}
-                className="flex cursor-pointer flex-col gap-2 rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/30 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-slate-500">
-                      #{tkt.ticketNumber}
-                    </span>
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${priorityBadge(
-                        tkt.priority
-                      )}`}
-                    >
-                      {tkt.priority}
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge(
-                        tkt.status
-                      )}`}
-                    >
-                      {tkt.status}
-                    </span>
-                    {tkt.escalated && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white">
-                        <AlertTriangle className="h-3 w-3" /> Escalated
-                      </span>
+        {/* Shift focus */}
+        <Card>
+          <CardHeader title="Shift focus" subtitle="What needs attention right now." icon={<AlertTriangle className="h-4 w-4" />} />
+          {focus.length === 0 ? (
+            <EmptyState
+              icon={<CheckCircle2 className="h-5 w-5" />}
+              title="All clear"
+              description="No SLA risks, overdue follow-ups or unassigned work."
+            />
+          ) : (
+            <ul className="space-y-2 p-4">
+              {focus.map((f) => (
+                <li key={f.key}>
+                  <button
+                    type="button"
+                    onClick={f.onClick}
+                    className={cn(
+                      "flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition hover:shadow-sm",
+                      f.tone === "rose" && "border-rose-200 bg-rose-50/60 text-rose-800",
+                      f.tone === "amber" && "border-amber-200 bg-amber-50/60 text-amber-900",
+                      f.tone === "indigo" && "border-indigo-200 bg-indigo-50/50 text-indigo-900"
                     )}
-                  </div>
-                  <div className="text-sm font-semibold text-slate-900">{tkt.subject}</div>
-                  <div className="text-xs text-slate-500">
-                    Customer: <span className="font-medium text-slate-700">{tkt.customerName}</span> · {tkt.category}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  {tkt.status !== "Resolved" ? (
-                    <div
-                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                        tkt.slaMinutesLeft <= 20
-                          ? "bg-rose-50 text-rose-700"
-                          : "bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      SLA: {tkt.slaMinutesLeft}m left
-                    </div>
-                  ) : (
-                    <div className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Closed
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Right Column: Shift Handover & Pinned Updates */}
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-indigo-950">
-              <Sparkles className="h-4 w-4 text-indigo-600" />
-              Shift Focus & AI Brief
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-indigo-900/80">
-              {openTickets.length} active tickets in your queue. Ticket #1026 (FinScale VPN_TLS_102) has the tightest SLA (14m). Rahul Sharma&apos;s SSO callback is scheduled for 2:30 PM.
-            </p>
-            <button
-              onClick={() => onNavigate("analytics")}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
-              <TrendingUp className="h-3.5 w-3.5" /> Generate AI Shift Summary
-            </button>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Pinned Shift & Process Notes</h3>
-              <button
-                onClick={() => onNavigate("notes")}
-                className="text-xs font-semibold text-indigo-600 hover:underline"
-              >
-                All Notes
-              </button>
-            </div>
-            <div className="space-y-3">
-              {data.notes
-                .filter((n) => n.pinned || n.type === "process_update")
-                .slice(0, 3)
-                .map((note) => (
-                  <div
-                    key={note.id}
-                    className="rounded-xl border border-amber-200/80 bg-amber-50/60 p-3"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-amber-950">{note.title}</span>
-                      <span className="text-[10px] uppercase text-amber-700">
-                        {note.type.replace("_", " ")}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-3 whitespace-pre-line text-xs text-amber-900/80">
-                      {note.content}
-                    </p>
-                  </div>
+                    <span className="mt-0.5 shrink-0">{f.icon}</span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold">{f.title}</span>
+                      <span className="block truncate text-[11px] opacity-80">{f.detail}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-3">
+        {/* My 7-day activity */}
+        <Card className="xl:col-span-2">
+          <CardHeader title="My activity — last 7 days" subtitle="From calls, replies and tickets you logged." icon={<PhoneCall className="h-4 w-4" />} />
+          <div className="p-5">
+            {analytics.loading ? (
+              <div className="grid gap-6 sm:grid-cols-3">
+                {[0, 1, 2].map((i) => (
+                  <Skeleton key={i} className="h-28 w-full" />
                 ))}
-            </div>
+              </div>
+            ) : !analytics.data || analytics.data.trend.length === 0 ? (
+              <EmptyState title="No activity yet" description="Your daily activity appears here as you work." />
+            ) : (
+              <div className="grid gap-6 sm:grid-cols-3">
+                <TrendBars title="Calls" unit={["call", "calls"]} days={analytics.data.trend} pick={(d) => d.calls} height={90} />
+                <TrendBars title="Replies" unit={["reply", "replies"]} days={analytics.data.trend} pick={(d) => d.messages} height={90} />
+                <TrendBars title="Tickets resolved" unit={["ticket", "tickets"]} days={analytics.data.trend} pick={(d) => d.ticketsResolved} height={90} />
+              </div>
+            )}
           </div>
-        </div>
+        </Card>
+
+        {/* Pinned notes */}
+        <Card>
+          <CardHeader
+            title="Pinned & process updates"
+            icon={<Pin className="h-4 w-4" />}
+            actions={
+              <Button variant="ghost" size="xs" onClick={go("notes")}>
+                All notes <ChevronRight className="h-3 w-3" />
+              </Button>
+            }
+          />
+          {derived.pinned.length === 0 ? (
+            <EmptyState icon={<Pin className="h-5 w-5" />} title="Nothing pinned" description="Pin handover notes or publish process updates to see them here." />
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {derived.pinned.map((n) => (
+                <li key={n.id}>
+                  <button type="button" onClick={go("notes")} className="block w-full px-5 py-3 text-left transition hover:bg-slate-50">
+                    <div className="flex items-center gap-2">
+                      {n.pinned && <Pin className="h-3 w-3 shrink-0 text-indigo-500" aria-label="Pinned" />}
+                      <span className="truncate text-sm font-semibold text-slate-800">{n.title}</span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">{n.content}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {n.type === "process_update" ? "Process update" : n.type === "handover" ? "Handover" : n.type === "customer" ? "Customer note" : "Personal"}{" "}
+                      · {n.author} · {formatRelative(n.updatedAt, now)}
+                    </p>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       </div>
     </div>
   );

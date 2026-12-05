@@ -125,6 +125,31 @@
   ],
   "conversations": [
     {
+      "id": "conv-1796375396098",
+      "customerId": "cust-1",
+      "customerName": "Rahul Sharma",
+      "channel": "email",
+      "subject": "subham.builds.ai@gmail.com",
+      "category": "General Support",
+      "status": "open",
+      "priority": "Medium",
+      "assignee": "Ananya (You)",
+      "unread": false,
+      "tags": [
+        "email"
+      ],
+      "updatedAt": "Just now",
+      "messages": [
+        {
+          "id": "m-1796375396098",
+          "sender": "agent",
+          "senderName": "Ananya (You)",
+          "body": "edr",
+          "timestamp": "02:39 pm"
+        }
+      ]
+    },
+    {
       "id": "conv-1",
       "customerId": "cust-1",
       "customerName": "Rahul Sharma",
@@ -635,7 +660,7 @@
       "role": "Senior CX & Tech Associate",
       "status": "Online",
       "callsHandled": 12,
-      "emailsHandled": 28,
+      "emailsHandled": 29,
       "ticketsResolved": 8,
       "ahtSec": 215,
       "fcrPercent": 88,

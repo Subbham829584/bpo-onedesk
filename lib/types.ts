@@ -1,17 +1,85 @@
-export type AgentRole = "cx" | "tech" | "process" | "tl";
-export type AgentStatus = "Online" | "On Call" | "Break" | "Busy";
-export type ChannelType = "email" | "whatsapp" | "chat" | "voice";
-export type TicketPriority = "Low" | "Medium" | "High" | "Critical";
-export type TicketStatus = "Open" | "Pending" | "In Progress" | "Resolved";
-export type CallDisposition = "Resolved" | "Escalated" | "Follow-up" | "Missed";
+// Domain types shared by server (data loading, actions) and client (views).
+// All timestamps are ISO-8601 strings straight from Postgres.
+
+export const AGENT_ROLES = ["cx", "tech", "process", "tl"] as const;
+export type AgentRole = (typeof AGENT_ROLES)[number];
+
+export const AGENT_STATUSES = ["Online", "On Call", "Break", "Busy", "Offline"] as const;
+export type AgentStatus = (typeof AGENT_STATUSES)[number];
+
+export const CHANNELS = ["email", "whatsapp", "chat", "voice"] as const;
+export type ChannelType = (typeof CHANNELS)[number];
+
+export const PRIORITIES = ["Low", "Medium", "High", "Critical"] as const;
+export type TicketPriority = (typeof PRIORITIES)[number];
+
+export const TICKET_STATUSES = ["Open", "Pending", "In Progress", "Resolved"] as const;
+export type TicketStatus = (typeof TICKET_STATUSES)[number];
+
+export const CONVERSATION_STATUSES = ["open", "pending", "resolved"] as const;
+export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
+
+export const CALL_DISPOSITIONS = ["Resolved", "Escalated", "Follow-up", "Missed"] as const;
+export type CallDisposition = (typeof CALL_DISPOSITIONS)[number];
+
+export const CUSTOMER_TIERS = ["VIP", "Enterprise", "Standard"] as const;
+export type CustomerTier = (typeof CUSTOMER_TIERS)[number];
+
+export const ACCOUNT_HEALTH = ["Healthy", "At Risk", "Escalated"] as const;
+export type AccountHealth = (typeof ACCOUNT_HEALTH)[number];
+
+export const ORDER_STATUSES = ["Fulfilled", "In Transit", "Refunded", "Pending"] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export const NOTE_TYPES = ["handover", "customer", "personal", "process_update"] as const;
+export type NoteType = (typeof NOTE_TYPES)[number];
+
+export const REMOTE_TOOLS = ["AnyDesk", "TeamViewer", "QuickAssist"] as const;
+export type RemoteTool = (typeof REMOTE_TOOLS)[number];
+
+export const REMOTE_STATUSES = ["Requested", "Active", "Completed"] as const;
+export type RemoteStatus = (typeof REMOTE_STATUSES)[number];
+
+export const RESET_STATUSES = ["Pending Verification", "Reset Sent", "Completed"] as const;
+export type ResetStatus = (typeof RESET_STATUSES)[number];
+
+export const QA_REFERENCE_TYPES = ["Call", "Ticket", "Email"] as const;
+export type QaReferenceType = (typeof QA_REFERENCE_TYPES)[number];
+
+export const ROLE_LABELS: Record<AgentRole, string> = {
+  cx: "CX Agent",
+  tech: "Tech Support",
+  process: "Process Associate",
+  tl: "Team Leader",
+};
+
+export interface AgentProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  role: AgentRole;
+  status: AgentStatus;
+  employeeId: string | null;
+  department: string | null;
+  shift: string | null;
+  phone: string | null;
+  location: string | null;
+  skills: string | null;
+  bio: string | null;
+  isActive: boolean;
+  passwordSet: boolean;
+  createdAt: string;
+  lastSeenAt: string | null;
+}
 
 export interface CustomerOrder {
   orderId: string;
+  customerId: string;
   item: string;
   amount: string;
-  status: "Fulfilled" | "In Transit" | "Refunded" | "Pending";
-  trackingNumber?: string;
-  date: string;
+  status: OrderStatus;
+  trackingNumber: string | null;
+  orderDate: string;
 }
 
 export interface Customer {
@@ -20,21 +88,13 @@ export interface Customer {
   email: string;
   phone: string;
   company: string;
-  tier: "VIP" | "Enterprise" | "Standard";
+  tier: CustomerTier;
   location: string;
   tags: string[];
-  accountHealth: "Healthy" | "At Risk" | "Escalated";
-  orders: CustomerOrder[];
+  accountHealth: AccountHealth;
   joinedAt: string;
-}
-
-export interface ConversationMessage {
-  id: string;
-  sender: "customer" | "agent" | "system";
-  senderName: string;
-  body: string;
-  timestamp: string;
-  isInternalNote?: boolean;
+  createdAt: string;
+  orders: CustomerOrder[];
 }
 
 export interface Conversation {
@@ -44,14 +104,28 @@ export interface Conversation {
   channel: ChannelType;
   subject: string;
   category: string;
-  status: "open" | "pending" | "resolved";
+  status: ConversationStatus;
   priority: TicketPriority;
-  assignee: string;
+  assignedTo: string | null;
   unread: boolean;
-  followUpAt?: string;
+  followUpDue: string | null;
   tags: string[];
-  messages: ConversationMessage[];
-  updatedAt: string;
+  lastActivityAt: string;
+  createdAt: string;
+}
+
+export type DeliveryStatus = "not_applicable" | "sent" | "failed" | "not_configured";
+
+export interface ConversationMessage {
+  id: string;
+  conversationId: string;
+  sender: "customer" | "agent" | "system";
+  senderName: string;
+  body: string;
+  isInternalNote: boolean;
+  deliveryStatus: DeliveryStatus;
+  authorId: string | null;
+  createdAt: string;
 }
 
 export interface CallRecord {
@@ -64,14 +138,8 @@ export interface CallRecord {
   disposition: CallDisposition;
   notes: string;
   aiSummary: string;
-  timestamp: string;
-}
-
-export interface TicketHistoryEntry {
-  id: string;
-  action: string;
-  actor: string;
-  timestamp: string;
+  agentId: string | null;
+  createdAt: string;
 }
 
 export interface Ticket {
@@ -84,25 +152,39 @@ export interface Ticket {
   category: string;
   priority: TicketPriority;
   status: TicketStatus;
-  slaMinutesLeft: number;
-  assignee: string;
+  slaDueAt: string | null;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  assignedTo: string | null;
   escalated: boolean;
-  linkedNoteIds: string[];
-  history: TicketHistoryEntry[];
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TicketEvent {
+  id: string;
+  ticketId: string;
+  kind: "event" | "comment";
+  action: string;
+  actor: string;
+  actorId: string | null;
   createdAt: string;
 }
 
 export interface NoteItem {
   id: string;
-  type: "customer" | "personal" | "handover" | "process_update";
+  type: NoteType;
   title: string;
   content: string;
-  customerId?: string;
-  customerName?: string;
-  ticketId?: string;
+  customerId: string | null;
+  customerName: string | null;
+  ticketId: string | null;
+  authorId: string | null;
   author: string;
   pinned: boolean;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface SopArticle {
@@ -112,6 +194,7 @@ export interface SopArticle {
   summary: string;
   steps: string[];
   tags: string[];
+  createdBy: string | null;
   updatedAt: string;
 }
 
@@ -121,17 +204,19 @@ export interface ErrorCode {
   category: string;
   cause: string;
   resolutionSteps: string[];
+  createdBy: string | null;
 }
 
 export interface RemoteSession {
   id: string;
   customerId: string;
   customerName: string;
-  tool: "AnyDesk" | "TeamViewer" | "QuickAssist";
+  tool: RemoteTool;
   sessionCode: string;
   issue: string;
-  status: "Requested" | "Active" | "Completed";
-  agent: string;
+  status: RemoteStatus;
+  agentId: string | null;
+  agentName: string;
   createdAt: string;
 }
 
@@ -141,21 +226,9 @@ export interface PasswordResetRequest {
   customerName: string;
   email: string;
   verifiedBy: string;
-  status: "Pending Verification" | "Reset Sent" | "Completed";
-  timestamp: string;
-}
-
-export interface TeamAgentRow {
-  id: string;
-  name: string;
-  role: string;
-  status: AgentStatus;
-  callsHandled: number;
-  emailsHandled: number;
-  ticketsResolved: number;
-  ahtSec: number;
-  fcrPercent: number;
-  csat: number;
+  status: ResetStatus;
+  requestedBy: string | null;
+  createdAt: string;
 }
 
 export interface EmailTemplate {
@@ -164,13 +237,14 @@ export interface EmailTemplate {
   category: string;
   subject: string;
   body: string;
+  createdBy: string | null;
 }
 
 export interface QaAudit {
   id: string;
-  agentName: string;
-  auditorName: string;
-  referenceType: "Call" | "Ticket" | "Email";
+  agentId: string;
+  auditorId: string | null;
+  referenceType: QaReferenceType;
   referenceId: string;
   greetingScore: number;
   kycScore: number;
@@ -182,7 +256,14 @@ export interface QaAudit {
   createdAt: string;
 }
 
+export interface SlaPolicy {
+  priority: TicketPriority;
+  resolutionMinutes: number;
+}
+
 export interface WorkspaceData {
+  me: AgentProfile;
+  agents: AgentProfile[];
   customers: Customer[];
   conversations: Conversation[];
   calls: CallRecord[];
@@ -192,7 +273,55 @@ export interface WorkspaceData {
   errorCodes: ErrorCode[];
   remoteSessions: RemoteSession[];
   passwordResets: PasswordResetRequest[];
-  teamAgents: TeamAgentRow[];
   emailTemplates: EmailTemplate[];
   qaAudits: QaAudit[];
+  slaPolicies: SlaPolicy[];
+  /** Collections that hit the server-side row cap (older rows not loaded). */
+  truncated: string[];
+  /** Integrations available on the server. */
+  features: { ai: boolean; outboundEmail: boolean };
+  loadedAt: string;
 }
+
+// ---------- Analytics (loaded on demand, computed by Postgres RPCs) ----------
+
+export interface AgentMetrics {
+  agentId: string;
+  fullName: string;
+  role: AgentRole;
+  status: AgentStatus;
+  calls: number;
+  avgCallSec: number;
+  resolvedCallPct: number;
+  emailsSent: number;
+  ticketsResolved: number;
+  qaAvg: number | null;
+  qaCount: number | null;
+}
+
+export interface ActivityDay {
+  day: string;
+  calls: number;
+  messages: number;
+  ticketsCreated: number;
+  ticketsResolved: number;
+}
+
+export interface SlaSummary {
+  resolvedTotal: number;
+  resolvedWithinSla: number;
+  openTotal: number;
+  openBreached: number;
+}
+
+export interface AnalyticsData {
+  metrics: AgentMetrics[];
+  trend: ActivityDay[];
+  sla: SlaSummary;
+}
+
+// ---------- Server action results ----------
+
+export type ActionResult<T = undefined> =
+  | ({ ok: true } & (T extends undefined ? { data?: undefined } : { data: T }))
+  | { ok: false; error: string };

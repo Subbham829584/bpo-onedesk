@@ -1,18 +1,19 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "BPO OneDesk — All-in-One CX, Tech Support & Process Workspace",
-  description:
-    "Unified omnichannel BPO agent desktop for calls, emails, tickets, Customer 360°, SOPs, technical troubleshooting, and AI assistance.",
+  title: "BPO OneDesk",
+  description: "Unified agent workspace for calls, omnichannel conversations, tickets, Customer 360°, SOPs and QA.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0f172a",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className="h-full antialiased">
-      <body className="min-h-full flex flex-col bg-slate-50 text-slate-900">
-        {children}
-      </body>
+      <body className="flex min-h-full flex-col bg-slate-100 text-slate-900">{children}</body>
     </html>
   );
 }
