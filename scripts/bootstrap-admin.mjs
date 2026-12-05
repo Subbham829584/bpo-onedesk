@@ -75,12 +75,19 @@ try {
 
   const { error: profileError } = await admin
     .from("agent_profiles")
-    .update({ role: "tl", is_active: true, ...(givenName ? { full_name: givenName } : {}) })
+    .update({
+      role: "tl",
+      is_active: true,
+      approval_status: "approved",
+      approved_at: new Date().toISOString(),
+      ...(givenName ? { full_name: givenName } : {}),
+    })
     .eq("id", userId);
   if (profileError) throw profileError;
 
   console.log(`${email} is now an active Team Lead.`);
-  console.log("Next: open /login, enter this email, and use the code you receive to set a password.");
+  console.log("Next: set a password with  node scripts/set-password.mjs " + email);
+  console.log("Then sign in at /login with that email and password.");
 } catch (err) {
   console.error("Bootstrap failed:", err instanceof Error ? err.message : err);
   process.exit(1);

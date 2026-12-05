@@ -8,6 +8,7 @@ export const metadata: Metadata = { title: "Sign in · BPO OneDesk" };
 
 const REASONS: Record<string, string> = {
   inactive: "Your account is not active. Contact your team lead.",
+  rejected: "Your registration was not approved. Contact your team lead if you think this is a mistake.",
   expired: "Your session expired. Please sign in again.",
   signed_out: "You have been signed out.",
 };

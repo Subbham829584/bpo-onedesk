@@ -7,6 +7,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { ConfigError } from "@/lib/supabase/server";
 import { enforceRateLimit, getClientIp, RateLimitError } from "@/lib/auth/rate-limit";
 import { getSession } from "@/lib/auth/guard";
+import { z } from "zod";
 import { emailSchema, firstError, otpSchema, passwordSchema } from "@/lib/validation";
 import { publicEnv } from "@/lib/env";
 
@@ -24,7 +25,7 @@ export type AuthResult =
   | { ok: false; error: string; retryAfter?: number };
 
 const NOT_REGISTERED =
-  "This email isn't registered for BPO OneDesk. Ask your team lead to add you to the workspace.";
+  "This email isn't registered or hasn't been approved yet. If you're new, go back and create an account.";
 
 function setupError(err: unknown): AuthResult {
   if (err instanceof RateLimitError || err instanceof ConfigError) {
@@ -38,9 +39,9 @@ async function findAgent(email: string) {
   const admin = createAdminClient();
   const { data, error } = await admin
     .from("agent_profiles")
-    .select("id, is_active, password_set")
+    .select("id, is_active, password_set, approval_status")
     .eq("email", email)
-    .maybeSingle<{ id: string; is_active: boolean; password_set: boolean }>();
+    .maybeSingle<{ id: string; is_active: boolean; password_set: boolean; approval_status: "pending" | "approved" | "rejected" }>();
   if (error) {
     console.error("[auth] profile lookup failed:", error.message);
     throw new ConfigError(
@@ -141,14 +142,112 @@ export async function signInWithPassword(rawEmail: string, password: string): Pr
     }
 
     const agent = await findAgent(email);
-    if (!agent || !agent.is_active) {
+    if (!agent) {
       await supabase.auth.signOut();
-      return { ok: false, error: "This account is not active. Contact your team lead." };
+      return { ok: false, error: NOT_REGISTERED };
+    }
+    if (agent.approval_status === "rejected") {
+      await supabase.auth.signOut();
+      return { ok: false, error: "Your registration was not approved. Contact your team lead." };
+    }
+    // Pending accounts may sign in: they land on the "awaiting approval" screen
+    // and see no workspace data until a Team Lead approves them.
+    if (!agent.is_active && agent.approval_status === "approved") {
+      await supabase.auth.signOut();
+      return { ok: false, error: "This account has been deactivated. Contact your team lead." };
     }
   } catch (err) {
     return setupError(err);
   }
 
+  redirect("/");
+}
+
+const registerSchema = z.object({
+  fullName: z.string().trim().min(2, { error: "Enter your full name." }).max(120, { error: "Name is too long." }),
+  phone: z.string().trim().max(40, { error: "Phone number is too long." }).optional(),
+});
+
+/**
+ * Self-registration. Creates the account with the user's own password but as
+ * PENDING and INACTIVE: Row Level Security gives it no workspace access until a
+ * Team Lead approves it. Public sign-ups can stay disabled in Supabase because
+ * the account is created server-side with the service role.
+ */
+export async function registerAccount(input: {
+  fullName: string;
+  email: string;
+  phone?: string;
+  password: string;
+  confirm: string;
+}): Promise<AuthResult> {
+  const emailParsed = emailSchema.safeParse(input.email);
+  if (!emailParsed.success) return { ok: false, error: firstError(emailParsed.error) };
+  const detailsParsed = registerSchema.safeParse({ fullName: input.fullName, phone: input.phone || undefined });
+  if (!detailsParsed.success) return { ok: false, error: firstError(detailsParsed.error) };
+  const pwParsed = passwordSchema.safeParse(input.password);
+  if (!pwParsed.success) return { ok: false, error: firstError(pwParsed.error) };
+  if (input.password !== input.confirm) return { ok: false, error: "Passwords don't match." };
+  const email = emailParsed.data;
+  const { fullName, phone } = detailsParsed.data;
+
+  try {
+    const ip = await getClientIp();
+    await enforceRateLimit(`register:ip:${ip}`, 8, 60 * 60);
+    await enforceRateLimit(`register:email:${email}`, 5, 60 * 60);
+
+    const existing = await findAgent(email);
+    if (existing) {
+      return {
+        ok: false,
+        error:
+          existing.approval_status === "pending"
+            ? "This email is already registered and waiting for approval. Sign in to check its status."
+            : !existing.password_set
+              ? "A team lead already added this email. Use “Invited by your team lead?” on the sign-in screen to verify it and set your password."
+              : "An account with this email already exists. Sign in instead.",
+      };
+    }
+
+    const admin = createAdminClient();
+    const { data, error } = await admin.auth.admin.createUser({
+      email,
+      password: pwParsed.data,
+      email_confirm: true,
+      user_metadata: { full_name: fullName, ...(phone ? { phone } : {}) },
+      app_metadata: { role: "cx", onedesk_invited: false },
+    });
+    if (error || !data.user) {
+      if (error?.code === "email_exists") {
+        return { ok: false, error: "An account with this email already exists. Sign in instead." };
+      }
+      if (error?.code === "weak_password") {
+        return { ok: false, error: "That password is too weak. Use a longer, less common password." };
+      }
+      console.error("[auth] createUser failed:", error?.code, error?.message);
+      return { ok: false, error: "We couldn't create your account. Please try again." };
+    }
+
+    // The auth trigger created the pending profile; record that a password exists.
+    const { data: updated, error: profileErr } = await admin
+      .from("agent_profiles")
+      .update({ password_set: true })
+      .eq("id", data.user.id)
+      .select("id");
+    if (profileErr || !updated?.length) {
+      await admin.auth.admin.deleteUser(data.user.id);
+      throw new ConfigError("Registration is unavailable: the workspace database is not set up.");
+    }
+  } catch (err) {
+    return setupError(err);
+  }
+
+  // Sign the new user straight in; they will see the "awaiting approval" screen.
+  const supabase = await createClient();
+  const { error: signInErr } = await supabase.auth.signInWithPassword({ email, password: input.password });
+  if (signInErr) {
+    return { ok: true, step: "password", message: "Account created. Sign in with your email and password." };
+  }
   redirect("/");
 }
 

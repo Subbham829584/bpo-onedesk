@@ -46,6 +46,8 @@ export const mapProfile = (r: Row): AgentProfile => ({
   bio: r.bio ?? null,
   isActive: Boolean(r.is_active),
   passwordSet: Boolean(r.password_set),
+  approvalStatus: (r.approval_status ?? "approved") as AgentProfile["approvalStatus"],
+  approvedAt: r.approved_at ?? null,
   createdAt: r.created_at,
   lastSeenAt: r.last_seen_at ?? null,
 });

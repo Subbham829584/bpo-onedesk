@@ -131,6 +131,7 @@ export async function setAgentActive(agentId: string, active: boolean) {
           .from("agent_profiles")
           .update({ is_active: Boolean(active), ...(active ? {} : { status: "Offline" }) })
           .eq("id", id)
+          .eq("approval_status", "approved")
           .select("id"),
         "agent"
       );
@@ -139,6 +140,88 @@ export async function setAgentActive(agentId: string, active: boolean) {
         ban_duration: active ? "none" : "876000h",
       });
       if (error) throw new UserError(`Profile updated, but auth status failed: ${error.message}`);
+    },
+    { roles: ["tl"] }
+  );
+}
+
+/**
+ * Approves a self-registered account (or re-approves a rejected one) and
+ * assigns its role. Only then can the person see any workspace data.
+ */
+export async function approveAgent(agentId: string, role: string) {
+  return runAction(
+    async ({ me }) => {
+      const id = parse(z.uuid(), agentId);
+      const r = parse(z.enum(AGENT_ROLES), role);
+      const admin = createAdminClient();
+      mustAffect(
+        await admin
+          .from("agent_profiles")
+          .update({
+            is_active: true,
+            approval_status: "approved",
+            role: r,
+            approved_by: me.id,
+            approved_at: new Date().toISOString(),
+          })
+          .eq("id", id)
+          .neq("approval_status", "approved")
+          .select("id"),
+        "registration"
+      );
+      const { error } = await admin.auth.admin.updateUserById(id, {
+        app_metadata: { role: r, onedesk_invited: true, invited_by: me.id },
+        ban_duration: "none",
+      });
+      if (error) throw new UserError(`Approved, but syncing the account failed: ${error.message}`);
+    },
+    { roles: ["tl"] }
+  );
+}
+
+export async function rejectAgent(agentId: string) {
+  return runAction(
+    async ({ me }) => {
+      const id = parse(z.uuid(), agentId);
+      if (id === me.id) throw new UserError("You can't reject your own account.");
+      const admin = createAdminClient();
+      mustAffect(
+        await admin
+          .from("agent_profiles")
+          .update({ is_active: false, approval_status: "rejected", status: "Offline" })
+          .eq("id", id)
+          .eq("approval_status", "pending")
+          .select("id"),
+        "pending registration"
+      );
+    },
+    { roles: ["tl"] }
+  );
+}
+
+/**
+ * Permanently removes a pending or rejected registration (frees the email so
+ * the person can register again). Approved accounts can only be deactivated,
+ * never deleted, so their ticket/call history stays attributable.
+ */
+export async function deleteRegistration(agentId: string) {
+  return runAction(
+    async ({ me }) => {
+      const id = parse(z.uuid(), agentId);
+      if (id === me.id) throw new UserError("You can't delete your own account.");
+      const admin = createAdminClient();
+      const { data } = await admin
+        .from("agent_profiles")
+        .select("approval_status")
+        .eq("id", id)
+        .maybeSingle<{ approval_status: string }>();
+      if (!data) throw new UserError("That registration no longer exists.");
+      if (data.approval_status === "approved") {
+        throw new UserError("Approved accounts can't be deleted. Deactivate the account instead.");
+      }
+      const { error } = await admin.auth.admin.deleteUser(id);
+      if (error) throw new UserError(`Could not delete the registration: ${error.message}`);
     },
     { roles: ["tl"] }
   );

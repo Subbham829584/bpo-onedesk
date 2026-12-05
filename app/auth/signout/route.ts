@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 
-const ALLOWED_REASONS = new Set(["inactive", "expired", "signed_out"]);
+const ALLOWED_REASONS = new Set(["inactive", "expired", "signed_out", "rejected"]);
 
 /**
  * Clears the Supabase session cookie. Used by server components (which cannot

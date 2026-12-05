@@ -30,43 +30,45 @@ Copy `.env.example` to `.env.local` and fill it in:
 In the Supabase dashboard, open **SQL Editor** and run these files in order:
 
 1. `supabase/migrations/20261204000000_initial_schema.sql`. Skip it if the tables already exist; it is safe to re-run.
-2. `supabase/migrations/20261205000000_production_hardening.sql`. This one is idempotent and non-destructive. It adds:
+2. `supabase/migrations/20261205000000_production_hardening.sql`. Idempotent and non-destructive. It adds:
    - table grants, role-aware RLS policies and extra profile columns
    - typed assignee/author columns
    - SLA policies, ticket numbering, the audit trail and QA audits
    - private rate-limit and OTP tables
    - the reporting functions and the Realtime publication
 
+3. `supabase/migrations/20261206000000_account_approval.sql`. Adds the self-registration and approval workflow (`approval_status`, the new-user trigger and a policy that hides pending registrations from regular agents).
+
 If you use the Supabase CLI instead: `supabase db push`.
 
-Until step 2 is applied, the app shows a **"Database setup required"** screen instead of failing silently.
+Until steps 2 and 3 are applied, the app shows a **"Database setup required"** screen instead of failing silently.
 
 `supabase/maintenance/legacy_sample_data.sql` holds the old demo rows (for example "Rahul Sharma" and "Ananya (You)"). Do not run it in production. If those rows are already in your database, `supabase/maintenance/remove_sample_data.sql` deletes exactly those rows. Review that file before running it.
 
-## 4. Supabase Auth settings
+## 4. How people get access
 
-Sign-in works like this:
+1. **You (the admin)** are created once with a script (section 5).
+2. **A new person registers** on `/login` → *Create an account* with their name, work email and a password of their own. The password is stored by Supabase Auth (hashed). The account is created **pending**: Row Level Security gives it no workspace data at all, and the app shows a "Waiting for approval" screen.
+3. **A Team Lead approves** the request under **Team & Access → Registration requests**, choosing the person's role (CX, Tech, Process or Team Lead), or rejects it. Pending requests show a badge in the sidebar and in the alerts bell.
+4. **Approved people sign in** with email + password. Wrong password → rejected by Supabase Auth. They then see the modules their role allows. Deactivating an account blocks them immediately.
 
-- **First sign-in:** the agent enters a registered email, receives a one-time code, verifies it, creates a password, then lands on the dashboard.
-- **Later sign-ins:** email and password.
-- **Forgot password:** the agent gets a code by email, verifies it, and sets a new password.
+No email is needed for this flow. Optional paths that **do** need email delivery: *Forgot password* (emailed code) and *Add agent* (pre-approves an email, which the person activates with an emailed code). For these, configure custom SMTP in Supabase and put `{{ .Token }}` in the **Magic link / OTP** email template (Supabase only lets you edit templates once custom SMTP is set).
 
-Configure the following under **Authentication** in the dashboard:
+Recommended Supabase settings under **Authentication**:
 
-1. **Email templates → Magic Link.** The template must include the code, e.g. `Your OneDesk verification code is {{ .Token }}`. Without `{{ .Token }}`, users get a link but no code.
-2. **Providers → Email.** Set **Email OTP Expiration** to `600` seconds to match the app.
-3. **SMTP Settings.** Configure a custom SMTP server. The built-in mailer sends only a few emails per hour and is not meant for production.
-4. **Sign In / Providers.** Turn off **Allow new users to sign up**. As a second safeguard, self-registered accounts are created inactive with the lowest role, and only invited users can sign in.
-5. **URL Configuration.** Set the Site URL to your deployed URL.
+- Turn off **Allow new users to sign up**. OneDesk creates accounts server-side, so it still works, and nobody can bypass the approval step through the public API.
+- Set **Email OTP Expiration** to `600` seconds if you use the email-code paths.
+- Set the **Site URL** to your deployed URL.
 
-## 5. Create the first Team Lead
+## 5. Create the first Team Lead (admin)
 
 ```bash
 npm install
-node scripts/bootstrap-admin.mjs you@company.com "Your Name"
+node scripts/bootstrap-admin.mjs you@company.com "Your Name"   # creates / promotes the Team Lead
+node scripts/set-password.mjs you@company.com                  # sets the password (hidden prompt, no email)
 ```
 
-Then open `/login`, enter that email, and follow the code + password steps. Team Leads add everyone else under **Team → Invite agent**.
+Then sign in at `/login` with that email and password. If the Team Lead forgets their password and email isn't set up, run `set-password.mjs` again.
 
 ## 6. Run
 
@@ -104,6 +106,7 @@ supabase/migrations      Database schema and security
   - 60-second resend cooldown, at most 5 verification attempts, 10-minute expiry.
   - Rate limits are per IP and per email, enforced in Postgres.
   - Resetting a password needs a recent OTP session; changing it needs the current password.
+- **Registration abuse:** self-registered accounts can never choose their role or approve themselves (role and activation come only from server-set `app_metadata`; column grants block profile edits). Registration is rate-limited per IP and per email. Because email ownership isn't verified at registration, Team Leads should confirm that a request really comes from the person before approving it.
 - **Sessions:** HTTP-only cookies managed by `@supabase/ssr`. Deactivated agents are banned in Supabase Auth and signed out.
 
 ### Not included / integration points

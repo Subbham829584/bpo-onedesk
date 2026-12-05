@@ -177,6 +177,7 @@ function Shell() {
 
   const unread = data.conversations.filter((c) => c.unread && c.status !== "resolved").length;
   const myOpenTickets = data.tickets.filter((t) => t.status !== "Resolved" && t.assignedTo === me.id).length;
+  const pendingApprovals = isTeamLead ? data.agents.filter((a) => a.approvalStatus === "pending").length : 0;
 
   const nav: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number; hidden?: boolean }> = [
     { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" /> },
@@ -188,7 +189,7 @@ function Shell() {
     { id: "tech", label: "Tech Toolkit", icon: <Wrench className="h-4 w-4" /> },
     { id: "qa", label: "Quality (QA)", icon: <ShieldCheck className="h-4 w-4" /> },
     { id: "analytics", label: "Performance", icon: <BarChart3 className="h-4 w-4" /> },
-    { id: "team", label: "Team & Access", icon: <UserCog className="h-4 w-4" />, hidden: !isTeamLead },
+    { id: "team", label: "Team & Access", icon: <UserCog className="h-4 w-4" />, badge: pendingApprovals, hidden: !isTeamLead },
   ];
 
   const go = (t: NavTab) => {
@@ -353,6 +354,21 @@ function Header({ onOpenMobileNav, onOpenPalette }: { onOpenMobileNav: () => voi
 
   const alerts = useMemo(() => {
     const list: Array<{ id: string; title: string; sub: string; onClick: () => void; tone: "rose" | "amber" }> = [];
+    if (ws.isTeamLead) {
+      const pending = data.agents.filter((a) => a.approvalStatus === "pending");
+      if (pending.length > 0) {
+        list.push({
+          id: "approvals",
+          title: `${pending.length} registration${pending.length === 1 ? "" : "s"} awaiting approval`,
+          sub: pending
+            .slice(0, 3)
+            .map((a) => a.fullName)
+            .join(", "),
+          tone: "amber",
+          onClick: () => ws.navigate("team"),
+        });
+      }
+    }
     for (const t of data.tickets) {
       if (t.status === "Resolved") continue;
       const sla = slaInfo(t, now);
@@ -387,7 +403,7 @@ function Header({ onOpenMobileNav, onOpenPalette }: { onOpenMobileNav: () => voi
       }
     }
     return list;
-  }, [data.tickets, data.conversations, now, me.id, ws]);
+  }, [data.tickets, data.conversations, data.agents, now, me.id, ws]);
 
   const statusTone =
     status === "Online"

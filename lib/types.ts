@@ -53,6 +53,8 @@ export const ROLE_LABELS: Record<AgentRole, string> = {
   tl: "Team Leader",
 };
 
+export type ApprovalStatus = "pending" | "approved" | "rejected";
+
 export interface AgentProfile {
   id: string;
   email: string;
@@ -68,6 +70,9 @@ export interface AgentProfile {
   bio: string | null;
   isActive: boolean;
   passwordSet: boolean;
+  /** pending = registered, waiting for a Team Lead; rejected = declined. */
+  approvalStatus: ApprovalStatus;
+  approvedAt: string | null;
   createdAt: string;
   lastSeenAt: string | null;
 }

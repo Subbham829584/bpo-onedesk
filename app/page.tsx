@@ -4,6 +4,8 @@ import { loadWorkspace, WorkspaceLoadError } from "@/lib/data/workspace";
 import { ConfigError } from "@/lib/supabase/server";
 import { OneDeskApp } from "@/components/OneDeskApp";
 import { SetupRequired } from "@/components/SetupRequired";
+import { AuthShell } from "@/components/auth/AuthShell";
+import { AwaitingApproval } from "@/components/auth/AwaitingApproval";
 
 const MIGRATION_STEPS = [
   "Open your Supabase project → SQL Editor.",
@@ -35,7 +37,16 @@ export default async function HomePage() {
   }
 
   const me = session.profile;
-  if (!me || !me.isActive) redirect("/auth/signout?reason=inactive");
+  if (!me) redirect("/auth/signout?reason=expired");
+  if (me.approvalStatus === "rejected") redirect("/auth/signout?reason=rejected");
+  if (me.approvalStatus === "pending") {
+    return (
+      <AuthShell>
+        <AwaitingApproval name={me.fullName} email={me.email} />
+      </AuthShell>
+    );
+  }
+  if (!me.isActive) redirect("/auth/signout?reason=inactive");
   if (!me.passwordSet) redirect("/set-password");
 
   let data: Awaited<ReturnType<typeof loadWorkspace>>;

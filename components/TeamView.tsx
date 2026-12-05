@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Clock, Lock, Pencil, Power, Save, ShieldCheck, UserPlus, Users } from "lucide-react";
-import { inviteAgent, setAgentActive, updateAgent, updateSlaPolicy } from "@/app/actions/team";
+import { Check, Clock, Lock, Pencil, Power, Save, ShieldCheck, Trash2, UserCheck, UserPlus, Users, X } from "lucide-react";
+import { approveAgent, deleteRegistration, inviteAgent, rejectAgent, setAgentActive, updateAgent, updateSlaPolicy } from "@/app/actions/team";
 import { AGENT_ROLES, PRIORITIES, ROLE_LABELS, type AgentProfile, type AgentRole, type AgentStatus, type TicketPriority } from "@/lib/types";
 import { cn, formatDate, formatRelative, humanMinutes } from "@/lib/format";
 import {
@@ -28,18 +28,83 @@ import {
 } from "./ui";
 import { useWorkspace } from "./workspace-context";
 
-type AccountState = "active" | "pending" | "deactivated";
+type AccountState = "active" | "invited" | "awaiting" | "rejected" | "deactivated";
 
 function accountState(a: AgentProfile): AccountState {
+  if (a.approvalStatus === "pending") return "awaiting";
+  if (a.approvalStatus === "rejected") return "rejected";
   if (!a.isActive) return "deactivated";
-  return a.passwordSet ? "active" : "pending";
+  return a.passwordSet ? "active" : "invited";
 }
 
-const STATE_META: Record<AccountState, { label: string; tone: "emerald" | "amber" | "slate" }> = {
+const STATE_META: Record<AccountState, { label: string; tone: "emerald" | "amber" | "slate" | "rose" }> = {
   active: { label: "Active", tone: "emerald" },
-  pending: { label: "Pending first login", tone: "amber" },
+  awaiting: { label: "Awaiting approval", tone: "amber" },
+  invited: { label: "Invited, not signed in", tone: "amber" },
+  rejected: { label: "Rejected", tone: "rose" },
   deactivated: { label: "Deactivated", tone: "slate" },
 };
+
+// ---------------------------------------------------------------- registration requests
+
+function RequestRow({
+  agent,
+  now,
+  onReject,
+}: {
+  agent: AgentProfile;
+  now: number;
+  onReject: (a: AgentProfile) => void;
+}) {
+  const ws = useWorkspace();
+  const [role, setRole] = useState<AgentRole>("cx");
+  const [busy, setBusy] = useState(false);
+
+  const approve = async () => {
+    setBusy(true);
+    await ws.run(() => approveAgent(agent.id, role), {
+      success: `${agent.fullName} approved as ${ROLE_LABELS[role]}. They now have access.`,
+    });
+    setBusy(false);
+  };
+
+  return (
+    <li className="flex flex-wrap items-center gap-3 px-5 py-3">
+      <Avatar name={agent.fullName} size="sm" />
+      <div className="min-w-0 flex-1 basis-56">
+        <div className="truncate text-sm font-semibold text-slate-800">{agent.fullName}</div>
+        <div className="truncate text-xs text-slate-500">
+          {agent.email}
+          {agent.phone ? ` · ${agent.phone}` : ""}
+        </div>
+        <div className="text-[11px] text-slate-400" title={agent.createdAt}>
+          Registered {formatRelative(agent.createdAt, now)}
+        </div>
+      </div>
+      <Select
+        value={role}
+        onChange={(e) => setRole(e.target.value as AgentRole)}
+        className="w-44"
+        aria-label={`Role for ${agent.fullName}`}
+        disabled={busy}
+      >
+        {AGENT_ROLES.map((r) => (
+          <option key={r} value={r}>
+            {ROLE_LABELS[r]}
+          </option>
+        ))}
+      </Select>
+      <div className="flex gap-2">
+        <Button size="sm" variant="success" loading={busy} icon={<Check className="h-3.5 w-3.5" />} onClick={approve}>
+          Approve
+        </Button>
+        <Button size="sm" variant="secondary" disabled={busy} icon={<X className="h-3.5 w-3.5" />} onClick={() => onReject(agent)}>
+          Reject
+        </Button>
+      </div>
+    </li>
+  );
+}
 
 const STATUS_TONE: Record<AgentStatus, "emerald" | "indigo" | "amber" | "rose" | "slate"> = {
   Online: "emerald",
@@ -119,7 +184,7 @@ function InviteModal({ open, onClose }: { open: boolean; onClose: () => void }) 
       open={open}
       onClose={close}
       title="Add an agent"
-      description="Registers their work email. On first sign-in they verify a one-time code and create their own password."
+      description="Optional shortcut: pre-approves a work email. They activate it from the sign-in page with an emailed code (needs email delivery set up). Most people can simply register themselves and wait for your approval."
     >
       <form id="invite-agent" onSubmit={submit} className="space-y-3" noValidate>
         <Field label="Work email" required error={show(errors.email)}>
@@ -304,15 +369,23 @@ export function TeamView() {
   const [editing, setEditing] = useState<AgentProfile | null>(null);
   const [toggling, setToggling] = useState<AgentProfile | null>(null);
   const [toggleBusy, setToggleBusy] = useState(false);
+  const [rejecting, setRejecting] = useState<AgentProfile | null>(null);
+  const [deleting, setDeleting] = useState<AgentProfile | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   const counts = useMemo(() => {
-    const c = { active: 0, pending: 0, deactivated: 0, online: 0 };
+    const c = { active: 0, invited: 0, awaiting: 0, rejected: 0, deactivated: 0, online: 0 };
     for (const a of data.agents) {
       c[accountState(a)]++;
       if (a.isActive && a.status !== "Offline") c.online++;
     }
     return c;
   }, [data.agents]);
+
+  const requests = useMemo(
+    () => data.agents.filter((a) => a.approvalStatus === "pending").sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    [data.agents]
+  );
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -365,6 +438,26 @@ export function TeamView() {
     if (res.ok) setToggling(null);
   };
 
+  const confirmReject = async () => {
+    if (!rejecting) return;
+    setReviewBusy(true);
+    const res = await ws.run(() => rejectAgent(rejecting.id), { success: `${rejecting.fullName}'s registration was rejected.` });
+    setReviewBusy(false);
+    if (res.ok) setRejecting(null);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setReviewBusy(true);
+    const res = await ws.run(() => deleteRegistration(deleting.id), { success: "Registration deleted." });
+    setReviewBusy(false);
+    if (res.ok) setDeleting(null);
+  };
+
+  const approveRejected = async (a: AgentProfile) => {
+    await ws.run(() => approveAgent(a.id, "cx"), { success: `${a.fullName} approved as ${ROLE_LABELS.cx}. Change the role from Edit if needed.` });
+  };
+
   return (
     <div className="mx-auto max-w-7xl">
       <PageHeader
@@ -377,9 +470,25 @@ export function TeamView() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {requests.length > 0 && (
+        <Card className="mb-5 border-amber-200 ring-1 ring-amber-100">
+          <CardHeader
+            title={`Registration requests (${requests.length})`}
+            subtitle="These people created an account and are waiting for you. They can't see any workspace data until you approve them and choose a role."
+            icon={<UserCheck className="h-4 w-4" />}
+          />
+          <ul className="divide-y divide-slate-100">
+            {requests.map((a) => (
+              <RequestRow key={a.id} agent={a} now={now} onReject={setRejecting} />
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <StatCard label="Active" value={counts.active} tone="emerald" icon={<ShieldCheck className="h-3.5 w-3.5" />} onClick={() => setStateFilter("active")} />
-        <StatCard label="Pending first login" value={counts.pending} tone="amber" icon={<Clock className="h-3.5 w-3.5" />} onClick={() => setStateFilter("pending")} />
+        <StatCard label="Awaiting approval" value={counts.awaiting} tone="amber" icon={<UserCheck className="h-3.5 w-3.5" />} onClick={() => setStateFilter("awaiting")} />
+        <StatCard label="Invited" value={counts.invited} sub="Not signed in yet" tone="amber" icon={<Clock className="h-3.5 w-3.5" />} onClick={() => setStateFilter("invited")} />
         <StatCard label="Deactivated" value={counts.deactivated} tone="slate" icon={<Power className="h-3.5 w-3.5" />} onClick={() => setStateFilter("deactivated")} />
         <StatCard label="Online now" value={counts.online} sub="Not Offline" tone="indigo" icon={<Users className="h-3.5 w-3.5" />} />
       </div>
@@ -415,7 +524,7 @@ export function TeamView() {
           <EmptyState
             icon={<Users className="h-5 w-5" />}
             title={data.agents.length === 0 ? "No agents yet" : "No agents match these filters"}
-            description={data.agents.length === 0 ? "Add your first agent to get started." : undefined}
+            description={data.agents.length === 0 ? "Add an agent, or approve people who register on the sign-in page." : undefined}
           />
         ) : (
           <div className="overflow-x-auto">
@@ -467,7 +576,7 @@ export function TeamView() {
                         {a.isActive ? <Badge tone={STATUS_TONE[a.status] ?? "slate"}>{a.status}</Badge> : <span className="text-slate-400">—</span>}
                       </td>
                       <td className="px-3 py-2.5 text-slate-600" title={a.lastSeenAt ?? undefined}>
-                        {a.lastSeenAt ? formatRelative(a.lastSeenAt, now) : st === "pending" ? "Never signed in" : "—"}
+                        {a.lastSeenAt ? formatRelative(a.lastSeenAt, now) : st === "invited" || st === "awaiting" ? "Never signed in" : "—"}
                       </td>
                       <td className="px-3 py-2.5">
                         <Badge tone={STATE_META[st].tone}>{STATE_META[st].label}</Badge>
@@ -478,7 +587,17 @@ export function TeamView() {
                           <IconButton label={`Edit ${a.fullName}`} onClick={() => setEditing(a)}>
                             <Pencil className="h-3.5 w-3.5" />
                           </IconButton>
-                          {!isSelf && (
+                          {st === "rejected" && (
+                            <IconButton label={`Approve ${a.fullName}`} onClick={() => approveRejected(a)} className="hover:text-emerald-600">
+                              <Check className="h-3.5 w-3.5" />
+                            </IconButton>
+                          )}
+                          {(st === "rejected" || st === "awaiting") && !isSelf && (
+                            <IconButton label={`Delete registration of ${a.fullName}`} onClick={() => setDeleting(a)} className="hover:text-rose-600">
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </IconButton>
+                          )}
+                          {!isSelf && st !== "rejected" && st !== "awaiting" && (
                             <IconButton
                               label={a.isActive ? `Deactivate ${a.fullName}` : `Reactivate ${a.fullName}`}
                               onClick={() => setToggling(a)}
@@ -527,6 +646,28 @@ export function TeamView() {
       <Modal open={!!editing} onClose={() => setEditing(null)} title="Edit agent" description={editing?.email}>
         {editing && <EditAgentForm key={editing.id} agent={editing} onDone={() => setEditing(null)} />}
       </Modal>
+
+      <ConfirmDialog
+        open={!!rejecting}
+        title={`Reject ${rejecting?.fullName ?? ""}?`}
+        message="They won't be able to use the workspace. You can approve the request later from the Agents list, or delete it to let them register again."
+        confirmLabel="Reject"
+        tone="danger"
+        loading={reviewBusy}
+        onConfirm={confirmReject}
+        onCancel={() => setRejecting(null)}
+      />
+
+      <ConfirmDialog
+        open={!!deleting}
+        title={`Delete registration of ${deleting?.fullName ?? ""}?`}
+        message="This permanently removes the account so the email can be used to register again. It can't be undone."
+        confirmLabel="Delete"
+        tone="danger"
+        loading={reviewBusy}
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleting(null)}
+      />
 
       <ConfirmDialog
         open={!!toggling}
