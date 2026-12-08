@@ -10,6 +10,7 @@ import { getSession } from "@/lib/auth/guard";
 import { z } from "zod";
 import { emailSchema, firstError, otpSchema, passwordSchema } from "@/lib/validation";
 import { publicEnv } from "@/lib/env";
+import { logAudit } from "@/lib/audit";
 
 // OTP policy (enforced here in addition to Supabase Auth's own expiry).
 const OTP_TTL_SECONDS = 10 * 60;
@@ -238,6 +239,15 @@ export async function registerAccount(input: {
       await admin.auth.admin.deleteUser(data.user.id);
       throw new ConfigError("Registration is unavailable: the workspace database is not set up.");
     }
+    await logAudit({
+      actorId: data.user.id,
+      actorName: fullName,
+      action: "account.registered",
+      targetType: "agent",
+      targetId: data.user.id,
+      targetLabel: fullName,
+      details: { email },
+    });
   } catch (err) {
     return setupError(err);
   }
@@ -426,6 +436,14 @@ export async function changePassword(current: string, next: string, confirm: str
       if (error.code === "same_password") return { ok: false, error: "Choose a password different from your current one." };
       return { ok: false, error: error.message };
     }
+    await logAudit({
+      actorId: session.user.id,
+      actorName: session.profile.fullName,
+      action: "account.password_changed",
+      targetType: "agent",
+      targetId: session.user.id,
+      targetLabel: session.profile.fullName,
+    });
     return { ok: true, message: "Password updated." };
   } catch (err) {
     return setupError(err);

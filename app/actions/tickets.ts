@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { must, one, mustAffect, parse, runAction } from "@/lib/actions";
+import { logAudit } from "@/lib/audit";
 import { mapTicketEvent } from "@/lib/data/mappers";
 import { PRIORITIES, TICKET_STATUSES, type TicketEvent } from "@/lib/types";
 
@@ -73,8 +74,23 @@ export async function updateTicket(ticketId: string, input: UpdateTicketInput) {
 
 export async function deleteTicket(ticketId: string) {
   return runAction(
-    async ({ supabase }) => {
-      mustAffect(await supabase.from("tickets").delete().eq("id", parse(id, ticketId)).select("id"), "ticket");
+    async ({ supabase, me }) => {
+      const tid = parse(id, ticketId);
+      const { data: before } = await supabase
+        .from("tickets")
+        .select("ticket_number, subject, customer_name")
+        .eq("id", tid)
+        .maybeSingle<{ ticket_number: string; subject: string; customer_name: string }>();
+      mustAffect(await supabase.from("tickets").delete().eq("id", tid).select("id"), "ticket");
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "ticket.deleted",
+        targetType: "ticket",
+        targetId: tid,
+        targetLabel: before ? `#${before.ticket_number}` : undefined,
+        details: { subject: before?.subject, customer: before?.customer_name },
+      });
     },
     { roles: ["tl"] }
   );

@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { must, one, mustAffect, parse, runAction } from "@/lib/actions";
+import { logAudit } from "@/lib/audit";
 import { ACCOUNT_HEALTH, CUSTOMER_TIERS, ORDER_STATUSES } from "@/lib/types";
 
 const id = z.string().trim().min(1).max(100);
@@ -56,8 +57,19 @@ export async function updateCustomer(customerId: string, input: CustomerInput) {
 
 export async function deleteCustomer(customerId: string) {
   return runAction(
-    async ({ supabase }) => {
-      mustAffect(await supabase.from("customers").delete().eq("id", parse(id, customerId)).select("id"), "customer");
+    async ({ supabase, me }) => {
+      const cid = parse(id, customerId);
+      const { data: before } = await supabase.from("customers").select("name, email").eq("id", cid).maybeSingle<{ name: string; email: string }>();
+      mustAffect(await supabase.from("customers").delete().eq("id", cid).select("id"), "customer");
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "customer.deleted",
+        targetType: "customer",
+        targetId: cid,
+        targetLabel: before?.name,
+        details: { email: before?.email },
+      });
     },
     { roles: ["tl"] }
   );

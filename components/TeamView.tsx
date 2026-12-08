@@ -1,9 +1,21 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Check, Clock, Lock, Pencil, Power, Save, ShieldCheck, Trash2, UserCheck, UserPlus, Users, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Check, Clock, History, Lock, Pencil, Power, Save, ShieldCheck, Trash2, UserCheck, UserPlus, Users, X } from "lucide-react";
+import { getAuditLog } from "@/app/actions/audit";
 import { approveAgent, deleteRegistration, inviteAgent, rejectAgent, setAgentActive, updateAgent, updateSlaPolicy } from "@/app/actions/team";
-import { AGENT_ROLES, PRIORITIES, ROLE_LABELS, type AgentProfile, type AgentRole, type AgentStatus, type TicketPriority } from "@/lib/types";
+import {
+  AGENT_ROLES,
+  AUDIT_LABELS,
+  PRIORITIES,
+  ROLE_LABELS,
+  type AgentProfile,
+  type AgentRole,
+  type AgentStatus,
+  type AuditAction,
+  type AuditEntry,
+  type TicketPriority,
+} from "@/lib/types";
 import { cn, formatDate, formatRelative, humanMinutes } from "@/lib/format";
 import {
   Avatar,
@@ -17,6 +29,7 @@ import {
   IconButton,
   Input,
   Modal,
+  Notice,
   PageHeader,
   Pagination,
   SearchInput,
@@ -26,6 +39,7 @@ import {
   priorityTone,
   usePagination,
 } from "./ui";
+import { ExportButton } from "./ExportButton";
 import { useWorkspace } from "./workspace-context";
 
 type AccountState = "active" | "invited" | "awaiting" | "rejected" | "deactivated";
@@ -352,6 +366,150 @@ function SlaRow({ priority, minutes }: { priority: TicketPriority; minutes: numb
   );
 }
 
+// ---------------------------------------------------------------- audit log
+
+function roleName(v: unknown): string {
+  return typeof v === "string" && v in ROLE_LABELS ? ROLE_LABELS[v as AgentRole] : String(v ?? "?");
+}
+
+function auditDetail(e: AuditEntry): string {
+  const d = e.details;
+  switch (e.action) {
+    case "account.approved":
+      return `as ${roleName(d.role)}${d.email ? ` · ${String(d.email)}` : ""}`;
+    case "account.role_changed":
+      return `${roleName(d.from)} → ${roleName(d.to)}`;
+    case "account.invited":
+      return `${roleName(d.role)}${d.email ? ` · ${String(d.email)}` : ""}`;
+    case "sla.updated":
+      return `${String(d.minutes ?? "?")} min`;
+    case "ticket.deleted":
+      return [d.subject, d.customer].filter(Boolean).map(String).join(" · ");
+    default:
+      return d.email ? String(d.email) : "";
+  }
+}
+
+function auditTone(action: string): "emerald" | "rose" | "amber" | "slate" | "indigo" {
+  if (action === "account.approved" || action === "account.activated") return "emerald";
+  if (action.endsWith("deleted") || action === "account.rejected" || action === "account.deactivated") return "rose";
+  if (action === "account.registered" || action === "account.invited") return "amber";
+  if (action === "account.role_changed" || action === "sla.updated") return "indigo";
+  return "slate";
+}
+
+function AuditLogCard() {
+  const { now } = useWorkspace();
+  const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const apply = useCallback((before: string | null, res: Awaited<ReturnType<typeof getAuditLog>>) => {
+    if (!res.ok) {
+      setError(res.error);
+    } else {
+      setError(null);
+      setEntries((prev) => (before ? [...prev, ...res.data.entries] : res.data.entries));
+      setHasMore(res.data.hasMore);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getAuditLog({ before: null }).then((res) => {
+      if (!cancelled) apply(null, res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [apply]);
+
+  const reload = async () => {
+    setLoading(true);
+    apply(null, await getAuditLog({ before: null }));
+  };
+
+  const more = async () => {
+    setLoading(true);
+    const before = entries[entries.length - 1]?.createdAt ?? null;
+    apply(before, await getAuditLog({ before }));
+  };
+
+  return (
+    <Card className="mt-5">
+      <CardHeader
+        title="Audit log"
+        subtitle="Who approved, rejected, changed or deleted what — newest first. Only Team Leaders can see this, and entries can't be edited."
+        icon={<History className="h-4 w-4" />}
+        actions={
+          <>
+            <ExportButton
+              filename="audit-log"
+              rows={entries}
+              columns={[
+                { header: "When", value: (e) => e.createdAt },
+                { header: "Who", value: (e) => e.actorName },
+                { header: "Action", value: (e) => AUDIT_LABELS[e.action as AuditAction] ?? e.action },
+                { header: "Target", value: (e) => e.targetLabel ?? "" },
+                { header: "Details", value: (e) => auditDetail(e) },
+              ]}
+            />
+            <Button size="sm" variant="secondary" onClick={reload} loading={loading && entries.length > 0}>
+              Refresh
+            </Button>
+          </>
+        }
+      />
+      {error ? (
+        <div className="p-5">
+          <Notice tone="rose">{error}</Notice>
+        </div>
+      ) : loading && entries.length === 0 ? (
+        <div className="px-5 py-6 text-xs text-slate-500">Loading…</div>
+      ) : entries.length === 0 ? (
+        <EmptyState icon={<History className="h-5 w-5" />} title="No activity recorded yet" description="Approvals, role changes, deactivations, SLA edits and deletions will appear here." />
+      ) : (
+        <>
+          <ul className="divide-y divide-slate-100">
+            {entries.map((e) => {
+              const detail = auditDetail(e);
+              return (
+                <li key={e.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-xs">
+                  <Badge tone={auditTone(e.action)} className="w-44 justify-center">
+                    {AUDIT_LABELS[e.action as AuditAction] ?? e.action}
+                  </Badge>
+                  <span className="min-w-0 flex-1 basis-60 text-slate-700">
+                    <span className="font-semibold text-slate-900">{e.actorName}</span>
+                    {e.targetLabel ? (
+                      <>
+                        {" "}
+                        → <span className="font-semibold">{e.targetLabel}</span>
+                      </>
+                    ) : null}
+                    {detail ? <span className="text-slate-500"> · {detail}</span> : null}
+                  </span>
+                  <span className="shrink-0 text-slate-400" title={e.createdAt}>
+                    {formatRelative(e.createdAt, now)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          {hasMore && (
+            <div className="border-t border-slate-100 px-5 py-3 text-center">
+              <Button size="sm" variant="secondary" onClick={more} loading={loading}>
+                Load older entries
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------- view
 
 type SortKey = "name" | "role" | "lastSeen";
@@ -500,6 +658,22 @@ export function TeamView() {
           icon={<Users className="h-4 w-4" />}
           actions={
             <>
+              <ExportButton
+                filename="agents"
+                rows={rows}
+                columns={[
+                  { header: "Name", value: (a) => a.fullName },
+                  { header: "Email", value: (a) => a.email },
+                  { header: "Role", value: (a) => ROLE_LABELS[a.role] },
+                  { header: "Account state", value: (a) => STATE_META[accountState(a)].label },
+                  { header: "Department", value: (a) => a.department },
+                  { header: "Employee ID", value: (a) => a.employeeId },
+                  { header: "Shift", value: (a) => a.shift },
+                  { header: "Phone", value: (a) => a.phone },
+                  { header: "Registered", value: (a) => a.createdAt },
+                  { header: "Last seen", value: (a) => a.lastSeenAt },
+                ]}
+              />
               <SearchInput value={query} onChange={setQuery} placeholder="Search name, email, ID…" className="w-56" />
               <Select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as "all" | AgentRole)} className="w-40" aria-label="Filter by role">
                 <option value="all">All roles</option>
@@ -640,6 +814,8 @@ export function TeamView() {
             })}
         </ul>
       </Card>
+
+      <AuditLogCard />
 
       <InviteModal open={inviteOpen} onClose={() => setInviteOpen(false)} />
 

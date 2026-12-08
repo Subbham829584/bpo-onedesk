@@ -5,6 +5,8 @@ import { ClipboardCheck, Network, Pencil, Plus, Star, Trash2, TrendingUp } from 
 import { createQaAudit, deleteQaAudit, updateQaAudit, type QaAuditInput } from "@/app/actions/qa";
 import { AGENT_ROLES, QA_REFERENCE_TYPES, ROLE_LABELS, type QaAudit, type QaReferenceType } from "@/lib/types";
 import { agentName, cn, formatDate, formatDateTime } from "@/lib/format";
+import type { CsvColumn } from "@/lib/csv";
+import { ExportButton } from "./ExportButton";
 import {
   Avatar,
   Badge,
@@ -312,6 +314,24 @@ function AuditList({ audits, showAgent, canManage }: { audits: QaAudit[]; showAg
   );
   const pager = usePagination(filtered, 10, `${agentFilter}|${band}`);
 
+  const exportColumns = useMemo<CsvColumn<QaAudit>[]>(
+    () => [
+      { header: "Date", value: (a) => a.createdAt },
+      { header: "Agent", value: (a) => agentName(ws.data.agents, a.agentId) },
+      { header: "Auditor", value: (a) => (a.auditorId ? agentName(ws.data.agents, a.auditorId) : "") },
+      { header: "Reference type", value: (a) => a.referenceType },
+      { header: "Reference id", value: (a) => a.referenceId },
+      { header: "Greeting", value: (a) => a.greetingScore },
+      { header: "KYC", value: (a) => a.kycScore },
+      { header: "SOP", value: (a) => a.sopScore },
+      { header: "Communication", value: (a) => a.communicationScore },
+      { header: "Disposition", value: (a) => a.dispositionScore },
+      { header: "Total", value: (a) => a.totalScore },
+      { header: "Feedback", value: (a) => a.feedback },
+    ],
+    [ws.data.agents]
+  );
+
   const confirmDelete = async () => {
     if (!deleting) return;
     setDeleteBusy(true);
@@ -328,6 +348,7 @@ function AuditList({ audits, showAgent, canManage }: { audits: QaAudit[]; showAg
         icon={<ClipboardCheck className="h-4 w-4" />}
         actions={
           <>
+            <ExportButton filename="qa-audits" rows={filtered} columns={exportColumns} />
             {showAgent && (
               <Select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} className="w-44" aria-label="Filter by agent">
                 <option value="all">All agents</option>

@@ -61,6 +61,8 @@ import {
   type TicketPriority,
 } from "@/lib/types";
 import { agentName, cn, formatDate, formatDateTime, formatDuration, formatRelative, slaInfo, splitTags } from "@/lib/format";
+import type { CsvColumn } from "@/lib/csv";
+import { ExportButton } from "./ExportButton";
 
 const tierTone = (t: CustomerTier) => (t === "VIP" ? "violet" : t === "Enterprise" ? "indigo" : "slate") as "violet" | "indigo" | "slate";
 const healthTone = (h: AccountHealth) => (h === "Healthy" ? "emerald" : h === "At Risk" ? "amber" : "rose") as "emerald" | "amber" | "rose";
@@ -101,6 +103,26 @@ export function CustomersView() {
 
   const pager = usePagination(filtered, 20, `${search}|${tier}|${health}|${sort}`);
 
+  const exportColumns = useMemo<CsvColumn<Customer>[]>(() => {
+    const openByCustomer = new Map<string, number>();
+    for (const t of data.tickets) {
+      if (t.status !== "Resolved") openByCustomer.set(t.customerId, (openByCustomer.get(t.customerId) ?? 0) + 1);
+    }
+    return [
+      { header: "Name", value: (c) => c.name },
+      { header: "Email", value: (c) => c.email },
+      { header: "Phone", value: (c) => c.phone },
+      { header: "Company", value: (c) => c.company },
+      { header: "Tier", value: (c) => c.tier },
+      { header: "Account health", value: (c) => c.accountHealth },
+      { header: "Location", value: (c) => c.location },
+      { header: "Tags", value: (c) => c.tags.join("; ") },
+      { header: "Joined", value: (c) => c.joinedAt || c.createdAt },
+      { header: "Open tickets", value: (c) => openByCustomer.get(c.id) ?? 0 },
+      { header: "Total orders", value: (c) => c.orders.length },
+    ];
+  }, [data.tickets]);
+
   const explicit = ws.selectedCustomerId ? data.customers.find((c) => c.id === ws.selectedCustomerId) ?? null : null;
   const selected = explicit ?? filtered[0] ?? null;
 
@@ -114,9 +136,12 @@ export function CustomersView() {
             {data.customers.filter((c) => c.accountHealth !== "Healthy").length} need attention
           </p>
         </div>
-        <Button icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setForm({ open: true, customer: null })}>
-          Add customer
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportButton filename="customers" rows={filtered} columns={exportColumns} />
+          <Button icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setForm({ open: true, customer: null })}>
+            Add customer
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">

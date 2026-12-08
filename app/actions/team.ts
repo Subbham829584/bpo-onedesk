@@ -5,6 +5,7 @@ import { must, mustAffect, parse, runAction, UserError } from "@/lib/actions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendCustomerEmail } from "@/lib/mailer";
 import { serverEnv } from "@/lib/env";
+import { logAudit } from "@/lib/audit";
 import { AGENT_ROLES, PRIORITIES, ROLE_LABELS } from "@/lib/types";
 
 const optional = (max: number) => z.string().trim().max(max).optional();
@@ -62,6 +63,16 @@ export async function inviteAgent(input: InviteAgentInput) {
           .eq("id", data.user.id)
       );
 
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "account.invited",
+        targetType: "agent",
+        targetId: data.user.id,
+        targetLabel: a.fullName,
+        details: { email: a.email, role: a.role },
+      });
+
       // Courtesy notification over SMTP when configured (OTP itself is sent
       // by Supabase Auth when the agent first signs in).
       const site = serverEnv().siteUrl;
@@ -99,6 +110,11 @@ export async function updateAgent(agentId: string, input: UpdateAgentInput) {
         throw new UserError("You can't remove your own Team Leader role. Ask another Team Leader.");
       }
       const admin = createAdminClient();
+      const { data: before } = await admin
+        .from("agent_profiles")
+        .select("role, full_name")
+        .eq("id", id)
+        .maybeSingle<{ role: string; full_name: string }>();
       mustAffect(
         await admin
           .from("agent_profiles")
@@ -115,6 +131,17 @@ export async function updateAgent(agentId: string, input: UpdateAgentInput) {
       );
       const { error } = await admin.auth.admin.updateUserById(id, { app_metadata: { role: u.role } });
       if (error) console.error("[team] failed to sync app_metadata role:", error.message);
+      if (before && before.role !== u.role) {
+        await logAudit({
+          actorId: me.id,
+          actorName: me.fullName,
+          action: "account.role_changed",
+          targetType: "agent",
+          targetId: id,
+          targetLabel: u.fullName,
+          details: { from: before.role, to: u.role },
+        });
+      }
     },
     { roles: ["tl"] }
   );
@@ -140,6 +167,15 @@ export async function setAgentActive(agentId: string, active: boolean) {
         ban_duration: active ? "none" : "876000h",
       });
       if (error) throw new UserError(`Profile updated, but auth status failed: ${error.message}`);
+      const { data: who } = await admin.from("agent_profiles").select("full_name").eq("id", id).maybeSingle<{ full_name: string }>();
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: active ? "account.activated" : "account.deactivated",
+        targetType: "agent",
+        targetId: id,
+        targetLabel: who?.full_name,
+      });
     },
     { roles: ["tl"] }
   );
@@ -175,6 +211,16 @@ export async function approveAgent(agentId: string, role: string) {
         ban_duration: "none",
       });
       if (error) throw new UserError(`Approved, but syncing the account failed: ${error.message}`);
+      const { data: who } = await admin.from("agent_profiles").select("full_name, email").eq("id", id).maybeSingle<{ full_name: string; email: string }>();
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "account.approved",
+        targetType: "agent",
+        targetId: id,
+        targetLabel: who?.full_name,
+        details: { email: who?.email, role: r },
+      });
     },
     { roles: ["tl"] }
   );
@@ -195,6 +241,16 @@ export async function rejectAgent(agentId: string) {
           .select("id"),
         "pending registration"
       );
+      const { data: who } = await admin.from("agent_profiles").select("full_name, email").eq("id", id).maybeSingle<{ full_name: string; email: string }>();
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "account.rejected",
+        targetType: "agent",
+        targetId: id,
+        targetLabel: who?.full_name,
+        details: { email: who?.email },
+      });
     },
     { roles: ["tl"] }
   );
@@ -213,15 +269,24 @@ export async function deleteRegistration(agentId: string) {
       const admin = createAdminClient();
       const { data } = await admin
         .from("agent_profiles")
-        .select("approval_status")
+        .select("approval_status, full_name, email")
         .eq("id", id)
-        .maybeSingle<{ approval_status: string }>();
+        .maybeSingle<{ approval_status: string; full_name: string; email: string }>();
       if (!data) throw new UserError("That registration no longer exists.");
       if (data.approval_status === "approved") {
         throw new UserError("Approved accounts can't be deleted. Deactivate the account instead.");
       }
       const { error } = await admin.auth.admin.deleteUser(id);
       if (error) throw new UserError(`Could not delete the registration: ${error.message}`);
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "account.registration_deleted",
+        targetType: "agent",
+        targetId: id,
+        targetLabel: data.full_name,
+        details: { email: data.email },
+      });
     },
     { roles: ["tl"] }
   );
@@ -229,13 +294,22 @@ export async function deleteRegistration(agentId: string) {
 
 export async function updateSlaPolicy(priority: string, minutes: number) {
   return runAction(
-    async ({ supabase }) => {
+    async ({ supabase, me }) => {
       const p = parse(z.enum(PRIORITIES), priority);
       const m = parse(z.number().int().min(5, { error: "Minimum 5 minutes." }).max(60 * 24 * 30), minutes);
       mustAffect(
         await supabase.from("sla_policies").update({ resolution_minutes: m }).eq("priority", p).select("priority"),
         "SLA policy"
       );
+      await logAudit({
+        actorId: me.id,
+        actorName: me.fullName,
+        action: "sla.updated",
+        targetType: "sla_policy",
+        targetId: p,
+        targetLabel: `${p} priority`,
+        details: { minutes: m },
+      });
     },
     { roles: ["tl"] }
   );

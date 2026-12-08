@@ -16,7 +16,9 @@ import {
 } from "lucide-react";
 import { getAnalytics } from "@/app/actions/analytics";
 import { aiShiftSummary } from "@/app/actions/ai";
-import type { ActivityDay, AgentStatus, AnalyticsData } from "@/lib/types";
+import type { ActivityDay, AgentMetrics, AgentStatus, AnalyticsData } from "@/lib/types";
+import type { CsvColumn } from "@/lib/csv";
+import { ExportButton } from "./ExportButton";
 import { ROLE_LABELS } from "@/lib/types";
 import { browserTimeZone, cn, daysAgoIso, formatDuration, startOfTodayIso } from "@/lib/format";
 import {
@@ -247,6 +249,22 @@ export function AnalyticsView() {
     });
   }, [data, query, sortKey, sortDir]);
 
+  const exportColumns = useMemo<CsvColumn<AgentMetrics>[]>(
+    () => [
+      { header: "Agent", value: (r) => r.fullName },
+      { header: "Role", value: (r) => ROLE_LABELS[r.role] ?? r.role },
+      { header: "Status", value: (r) => liveStatus.get(r.agentId) ?? r.status },
+      { header: "Calls", value: (r) => r.calls },
+      { header: "Avg handle time (seconds)", value: (r) => (r.calls > 0 ? r.avgCallSec : "") },
+      { header: "Avg handle time", value: (r) => (r.calls > 0 ? formatDuration(r.avgCallSec) : "") },
+      { header: "Resolved calls %", value: (r) => (r.calls > 0 ? Math.round(r.resolvedCallPct) : "") },
+      { header: "Replies sent", value: (r) => r.emailsSent },
+      { header: "Tickets resolved", value: (r) => r.ticketsResolved },
+      { header: "QA average", value: (r) => (r.qaAvg === null ? "" : r.qaAvg) },
+    ],
+    [liveStatus]
+  );
+
   const onSort = (k: SortKey) => {
     if (k === sortKey) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     else {
@@ -415,7 +433,12 @@ export function AnalyticsView() {
           title="Team floor board"
           subtitle={`${RANGE_LABEL[range]} · status is live`}
           icon={<Users className="h-4 w-4" />}
-          actions={<SearchInput value={query} onChange={setQuery} placeholder="Search agents…" className="w-56" />}
+          actions={
+            <>
+              <ExportButton filename={`team-performance-${range}`} rows={rows} columns={exportColumns} />
+              <SearchInput value={query} onChange={setQuery} placeholder="Search agents…" className="w-56" />
+            </>
+          }
         />
         {loading ? (
           <div className="space-y-2 p-5">

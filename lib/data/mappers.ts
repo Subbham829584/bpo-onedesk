@@ -3,6 +3,7 @@ import type {
   AgentProfile,
   AgentRole,
   AgentStatus,
+  AuditEntry,
   CallRecord,
   Conversation,
   ConversationMessage,
@@ -237,4 +238,16 @@ export const mapQaAudit = (r: Row): QaAudit => ({
 export const mapSlaPolicy = (r: Row): SlaPolicy => ({
   priority: r.priority,
   resolutionMinutes: r.resolution_minutes,
+});
+
+export const mapAuditEntry = (r: Row): AuditEntry => ({
+  id: r.id,
+  actorId: r.actor_id ?? null,
+  actorName: r.actor_name ?? "System",
+  action: r.action,
+  targetType: r.target_type ?? null,
+  targetId: r.target_id ?? null,
+  targetLabel: r.target_label ?? null,
+  details: (r.details ?? {}) as Record<string, unknown>,
+  createdAt: r.created_at,
 });

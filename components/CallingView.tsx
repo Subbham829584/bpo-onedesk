@@ -40,6 +40,8 @@ import { deleteCall, logCall, updateCall } from "@/app/actions/calls";
 import { aiSummarizeCall } from "@/app/actions/ai";
 import { CALL_DISPOSITIONS, type CallDisposition, type CallRecord, type Customer } from "@/lib/types";
 import { agentName, cn, formatClock, formatDateTime, formatDuration } from "@/lib/format";
+import type { CsvColumn } from "@/lib/csv";
+import { ExportButton } from "./ExportButton";
 
 type Direction = "inbound" | "outbound";
 
@@ -522,6 +524,22 @@ function CallHistory() {
 
   const pager = usePagination(filtered, 15, `${search}|${direction}|${disposition}|${scope}|${sort}`);
 
+  const exportColumns = useMemo<CsvColumn<CallRecord>[]>(
+    () => [
+      { header: "Date/time", value: (c) => c.createdAt },
+      { header: "Customer", value: (c) => c.customerName },
+      { header: "Phone", value: (c) => c.phone },
+      { header: "Direction", value: (c) => c.direction },
+      { header: "Duration (seconds)", value: (c) => c.durationSec },
+      { header: "Duration", value: (c) => formatDuration(c.durationSec) },
+      { header: "Disposition", value: (c) => c.disposition },
+      { header: "Agent", value: (c) => agentName(data.agents, c.agentId, "Unknown agent") },
+      { header: "Notes", value: (c) => c.notes },
+      { header: "AI summary", value: (c) => c.aiSummary },
+    ],
+    [data.agents]
+  );
+
   const today = useMemo(() => {
     const midnight = new Date(ws.now);
     midnight.setHours(0, 0, 0, 0);
@@ -537,14 +555,17 @@ function CallHistory() {
         subtitle={`You today: ${today.count} call${today.count === 1 ? "" : "s"}${today.count ? ` · avg ${formatDuration(today.avg)}` : ""}`}
         icon={<History className="h-4 w-4" />}
         actions={
-          <Tabs
-            value={scope}
-            onChange={setScope}
-            options={[
-              { value: "all", label: "All" },
-              { value: "mine", label: "Mine" },
-            ]}
-          />
+          <>
+            <ExportButton filename="calls" rows={filtered} columns={exportColumns} />
+            <Tabs
+              value={scope}
+              onChange={setScope}
+              options={[
+                { value: "all", label: "All" },
+                { value: "mine", label: "Mine" },
+              ]}
+            />
+          </>
         }
       />
       <div className="grid gap-2 border-b border-slate-100 p-3 sm:grid-cols-2 xl:grid-cols-4">

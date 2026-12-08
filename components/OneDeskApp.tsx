@@ -44,6 +44,7 @@ import { TechToolkitView } from "./TechToolkitView";
 import { QaAuditView } from "./QaAuditView";
 import { AnalyticsView } from "./AnalyticsView";
 import { TeamView } from "./TeamView";
+import { Notifier, NotificationToggle } from "./notifications";
 import { ProfileView } from "./ProfileView";
 
 const DEFAULT_TAB: Record<string, NavTab> = { cx: "dashboard", tech: "dashboard", process: "dashboard", tl: "dashboard" };
@@ -285,6 +286,7 @@ function Shell() {
         </main>
       </div>
 
+      <Notifier />
       <FloatingCallBar />
       {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
     </div>
@@ -437,6 +439,8 @@ function Header({ onOpenMobileNav, onOpenPalette }: { onOpenMobileNav: () => voi
           <Clock className="h-3.5 w-3.5 text-indigo-600" />
           {status === "Break" ? "BREAK" : formatClock(sessionSeconds)}
         </div>
+
+        <NotificationToggle />
 
         <div className="relative">
           <button

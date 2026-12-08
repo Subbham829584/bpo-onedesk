@@ -39,9 +39,11 @@ In the Supabase dashboard, open **SQL Editor** and run these files in order:
 
 3. `supabase/migrations/20261206000000_account_approval.sql`. Adds the self-registration and approval workflow (`approval_status`, the new-user trigger and a policy that hides pending registrations from regular agents).
 
+4. `supabase/migrations/20261207000000_audit_log.sql`. Adds the audit log table (Team Leaders can read it; nobody can edit or delete entries through the API).
+
 If you use the Supabase CLI instead: `supabase db push`.
 
-Until steps 2 and 3 are applied, the app shows a **"Database setup required"** screen instead of failing silently.
+Until steps 2 and 3 are applied (step 4 only adds the audit log), the app shows a **"Database setup required"** screen instead of failing silently.
 
 `supabase/maintenance/legacy_sample_data.sql` holds the old demo rows (for example "Rahul Sharma" and "Ananya (You)"). Do not run it in production. If those rows are already in your database, `supabase/maintenance/remove_sample_data.sql` deletes exactly those rows. Review that file before running it.
 
@@ -78,6 +80,13 @@ npm run lint
 npx tsc --noEmit
 npm run build && npm start
 ```
+
+## Handy features
+
+- **CSV export** on Tickets, Calls, Customers, QA audits, the Performance team board, the Team list and the audit log. It exports exactly the rows you are looking at (after search, filters and sort). Cells that start with `=`, `+`, `-` or `@` are neutralised so spreadsheets can't run them as formulas.
+- **Ticket board:** switch Tickets between *List* and *Board*. Drag a card between status columns (or use the *Move to* menu on touch devices).
+- **Alerts:** the bell-with-ring button in the header turns on a sound and desktop notifications for new customer messages, SLA breaches, tickets assigned to you and (Team Leaders) new registrations. It is off until you turn it on, and the browser asks for permission.
+- **Audit log** (Team & Access, Team Leaders only): registrations, approvals, rejections, role changes, activation changes, SLA edits, password changes and customer/ticket deletions, newest first, exportable.
 
 ## Architecture
 

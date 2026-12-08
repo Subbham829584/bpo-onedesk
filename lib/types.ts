@@ -330,3 +330,48 @@ export interface AnalyticsData {
 export type ActionResult<T = undefined> =
   | ({ ok: true } & (T extends undefined ? { data?: undefined } : { data: T }))
   | { ok: false; error: string };
+
+// ---------------------------------------------------------------- audit log
+
+export const AUDIT_ACTIONS = [
+  "account.registered",
+  "account.invited",
+  "account.approved",
+  "account.rejected",
+  "account.registration_deleted",
+  "account.role_changed",
+  "account.activated",
+  "account.deactivated",
+  "account.password_changed",
+  "sla.updated",
+  "customer.deleted",
+  "ticket.deleted",
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+export const AUDIT_LABELS: Record<AuditAction, string> = {
+  "account.registered": "Registered an account",
+  "account.invited": "Added an agent",
+  "account.approved": "Approved a registration",
+  "account.rejected": "Rejected a registration",
+  "account.registration_deleted": "Deleted a registration",
+  "account.role_changed": "Changed a role",
+  "account.activated": "Reactivated an account",
+  "account.deactivated": "Deactivated an account",
+  "account.password_changed": "Changed their password",
+  "sla.updated": "Changed an SLA policy",
+  "customer.deleted": "Deleted a customer",
+  "ticket.deleted": "Deleted a ticket",
+};
+
+export interface AuditEntry {
+  id: string;
+  actorId: string | null;
+  actorName: string;
+  action: string;
+  targetType: string | null;
+  targetId: string | null;
+  targetLabel: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}

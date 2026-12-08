@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   Clock,
+  Columns3,
   Flag,
+  LayoutList,
   MessageSquare,
   Pencil,
   Plus,
@@ -15,7 +17,9 @@ import {
   User,
 } from "lucide-react";
 import { useWorkspace } from "./workspace-context";
+import { ExportButton } from "./ExportButton";
 import {
+  Avatar,
   Badge,
   Button,
   Card,
@@ -42,6 +46,7 @@ import { createNote } from "@/app/actions/knowledge";
 import { aiClassifyTicket } from "@/app/actions/ai";
 import { agentName, cn, formatDateTime, formatRelative, humanMinutes, slaInfo } from "@/lib/format";
 import { PRIORITIES, TICKET_STATUSES, type Ticket, type TicketEvent, type TicketPriority, type TicketStatus } from "@/lib/types";
+import type { CsvColumn } from "@/lib/csv";
 
 const COMMON_CATEGORIES = [
   "General",
@@ -58,6 +63,51 @@ const PRIORITY_RANK: Record<TicketPriority, number> = { Critical: 0, High: 1, Me
 
 type StatusFilter = "active" | "all" | TicketStatus;
 type SortKey = "sla" | "newest" | "priority";
+type ViewMode = "list" | "board";
+
+/** The Resolved column keeps the board fast by showing only the latest tickets. */
+const BOARD_RESOLVED_CAP = 30;
+
+// ---- List / Board preference, persisted in localStorage -----------------------------
+// useSyncExternalStore keeps server and first client render identical ("list"),
+// then switches to the saved choice without a hydration mismatch.
+const VIEW_KEY = "onedesk.tickets.view";
+const viewListeners = new Set<() => void>();
+let memoryView: ViewMode = "list"; // used when localStorage is unavailable
+
+function subscribeView(cb: () => void) {
+  viewListeners.add(cb);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === VIEW_KEY) cb();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    viewListeners.delete(cb);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+function readView(): ViewMode {
+  try {
+    const s = window.localStorage.getItem(VIEW_KEY);
+    if (s === "board" || s === "list") return s;
+  } catch {
+    /* storage blocked: fall back to memory */
+  }
+  return memoryView;
+}
+function writeView(v: ViewMode) {
+  memoryView = v;
+  try {
+    window.localStorage.setItem(VIEW_KEY, v);
+  } catch {
+    /* storage blocked: memory only */
+  }
+  viewListeners.forEach((l) => l());
+}
+function useViewMode() {
+  const view = useSyncExternalStore(subscribeView, readView, () => "list" as ViewMode);
+  return [view, writeView] as const;
+}
 
 export function TicketsView() {
   const ws = useWorkspace();
@@ -71,12 +121,13 @@ export function TicketsView() {
   const [atRiskOnly, setAtRiskOnly] = useState(false);
   const [sort, setSort] = useState<SortKey>("sla");
   const [creating, setCreating] = useState(false);
+  const [view, setView] = useViewMode();
 
-  const filtered = useMemo(() => {
+  // Every filter except status, already sorted. The board uses this directly
+  // (its columns *are* the statuses); the list narrows it further by status.
+  const base = useMemo(() => {
     const q = query.trim().toLowerCase().replace(/^#/, "");
     const list = data.tickets.filter((t) => {
-      if (status === "active" && t.status === "Resolved") return false;
-      if (status !== "active" && status !== "all" && t.status !== status) return false;
       if (priority !== "all" && t.priority !== priority) return false;
       if (assignee === "mine" && t.assignedTo !== me.id) return false;
       if (assignee === "unassigned" && t.assignedTo) return false;
@@ -105,7 +156,37 @@ export function TicketsView() {
       if (a.slaDueAt && b.slaDueAt) return a.slaDueAt.localeCompare(b.slaDueAt);
       return b.createdAt.localeCompare(a.createdAt);
     });
-  }, [data.tickets, query, status, priority, assignee, escalatedOnly, atRiskOnly, sort, me.id, now]);
+  }, [data.tickets, query, priority, assignee, escalatedOnly, atRiskOnly, sort, me.id, now]);
+
+  const filtered = useMemo(
+    () =>
+      base.filter((t) => {
+        if (status === "active") return t.status !== "Resolved";
+        if (status === "all") return true;
+        return t.status === status;
+      }),
+    [base, status]
+  );
+
+  const exportRows = view === "board" ? base : filtered;
+  const exportColumns = useMemo<CsvColumn<Ticket>[]>(
+    () => [
+      { header: "Ticket #", value: (t) => t.ticketNumber },
+      { header: "Subject", value: (t) => t.subject },
+      { header: "Customer", value: (t) => t.customerName },
+      { header: "Category", value: (t) => t.category },
+      { header: "Priority", value: (t) => t.priority },
+      { header: "Status", value: (t) => t.status },
+      { header: "Escalated", value: (t) => (t.escalated ? "Yes" : "No") },
+      { header: "Assignee", value: (t) => agentName(data.agents, t.assignedTo, "Unassigned") },
+      { header: "SLA due", value: (t) => (t.slaDueAt ? formatDateTime(t.slaDueAt) : "") },
+      { header: "SLA state", value: (t) => slaInfo(t, now).label },
+      { header: "Resolved at", value: (t) => (t.resolvedAt ? formatDateTime(t.resolvedAt) : "") },
+      { header: "Created at", value: (t) => formatDateTime(t.createdAt) },
+      { header: "Created by", value: (t) => (t.createdBy ? agentName(data.agents, t.createdBy, "") : "") },
+    ],
+    [data.agents, now]
+  );
 
   const filterKey = `${query}|${status}|${priority}|${assignee}|${escalatedOnly}|${atRiskOnly}|${sort}`;
   const pager = usePagination(filtered, 15, filterKey);
@@ -125,9 +206,34 @@ export function TicketsView() {
         title="Tickets"
         subtitle={`${openCount} open · ${breachedCount} breaching SLA · ${data.tickets.length} total loaded`}
         actions={
-          <Button icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>
-            Create ticket
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Ticket view" className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+              {(
+                [
+                  { mode: "list", label: "List", icon: <LayoutList className="h-3.5 w-3.5" /> },
+                  { mode: "board", label: "Board", icon: <Columns3 className="h-3.5 w-3.5" /> },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.mode}
+                  type="button"
+                  aria-pressed={view === m.mode}
+                  onClick={() => setView(m.mode)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500",
+                    view === m.mode ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"
+                  )}
+                >
+                  {m.icon}
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <ExportButton filename="tickets" rows={exportRows} columns={exportColumns} />
+            <Button icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>
+              Create ticket
+            </Button>
+          </div>
         }
       />
 
@@ -139,7 +245,14 @@ export function TicketsView() {
             placeholder="Search #number, subject, customer…"
             className="min-w-[220px] flex-1"
           />
-          <Select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value as StatusFilter)} className="w-auto">
+          <Select
+            aria-label="Status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value as StatusFilter)}
+            className="w-auto"
+            disabled={view === "board"}
+            title={view === "board" ? "The board shows every status as a column" : undefined}
+          >
             <option value="active">All unresolved</option>
             <option value="all">All statuses</option>
             {TICKET_STATUSES.map((s) => (
@@ -190,6 +303,38 @@ export function TicketsView() {
         </div>
       </Card>
 
+      {view === "board" ? (
+        data.tickets.length === 0 ? (
+          <Card>
+            <EmptyState
+              icon={<TicketIcon className="h-6 w-6" />}
+              title="No tickets yet"
+              description="Tickets you and your team create will appear here with live SLA tracking."
+              action={
+                <Button icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>
+                  Create the first ticket
+                </Button>
+              }
+            />
+          </Card>
+        ) : base.length === 0 ? (
+          <Card>
+            <EmptyState
+              icon={<TicketIcon className="h-6 w-6" />}
+              title="No tickets match these filters"
+              description="Try clearing the search or widening the priority / assignee filters."
+            />
+          </Card>
+        ) : (
+          <TicketBoard
+            tickets={base}
+            onOpen={(id) => {
+              ws.openTicket(id);
+              setView("list");
+            }}
+          />
+        )
+      ) : (
       <div className="grid gap-4 lg:grid-cols-[minmax(300px,420px)_1fr]">
         <Card className="flex flex-col overflow-hidden">
           {data.tickets.length === 0 ? (
@@ -249,6 +394,7 @@ export function TicketsView() {
           )}
         </div>
       </div>
+      )}
 
       <CreateTicketModal
         open={creating}
@@ -260,6 +406,196 @@ export function TicketsView() {
         agents={activeAgents}
       />
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ Board
+
+function TicketBoard({ tickets, onOpen }: { tickets: Ticket[]; onOpen: (id: string) => void }) {
+  const ws = useWorkspace();
+  const { data, now } = ws;
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overColumn, setOverColumn] = useState<TicketStatus | null>(null);
+  const [moving, setMoving] = useState<ReadonlySet<string>>(new Set());
+
+  const columns = useMemo(
+    () =>
+      TICKET_STATUSES.map((status) => {
+        const all = tickets.filter((t) => t.status === status);
+        if (status !== "Resolved") return { status, total: all.length, shown: all, hidden: 0 };
+        // Most recently resolved first; capped so the board stays fast.
+        const recent = [...all].sort((a, b) => (b.resolvedAt ?? b.updatedAt).localeCompare(a.resolvedAt ?? a.updatedAt));
+        return { status, total: all.length, shown: recent.slice(0, BOARD_RESOLVED_CAP), hidden: Math.max(0, all.length - BOARD_RESOLVED_CAP) };
+      }),
+    [tickets]
+  );
+
+  const move = async (ticket: Ticket, to: TicketStatus) => {
+    if (ticket.status === to || moving.has(ticket.id)) return;
+    setMoving((prev) => new Set(prev).add(ticket.id));
+    await ws.run(() => updateTicket(ticket.id, { status: to }), { success: `#${ticket.ticketNumber} moved to ${to}.` });
+    setMoving((prev) => {
+      const next = new Set(prev);
+      next.delete(ticket.id);
+      return next;
+    });
+  };
+
+  const clearDrag = () => {
+    setDragId(null);
+    setOverColumn(null);
+  };
+
+  return (
+    <div className="flex gap-3 overflow-x-auto pb-2" role="group" aria-label="Ticket board">
+      {columns.map((col) => {
+        const isOver = overColumn === col.status && dragId !== null;
+        return (
+          <section
+            key={col.status}
+            aria-label={`${col.status} tickets`}
+            onDragOver={(e) => {
+              if (!dragId) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (overColumn !== col.status) setOverColumn(col.status);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverColumn(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const id = e.dataTransfer.getData("text/plain") || dragId;
+              clearDrag();
+              const ticket = id ? data.tickets.find((t) => t.id === id) : undefined;
+              if (ticket) void move(ticket, col.status);
+            }}
+            className={cn(
+              "flex min-w-[260px] flex-1 flex-col rounded-2xl border bg-slate-50/70 transition",
+              isOver ? "border-indigo-400 bg-indigo-50/60 ring-2 ring-indigo-300" : "border-slate-200"
+            )}
+          >
+            <header className="flex items-center justify-between gap-2 border-b border-slate-200/80 px-3 py-2.5">
+              <Badge tone={ticketStatusTone(col.status)}>{col.status}</Badge>
+              <span className="text-xs font-semibold tabular-nums text-slate-500" aria-label={`${col.total} tickets`}>
+                {col.total}
+              </span>
+            </header>
+            <div className="max-h-[calc(100vh-20rem)] min-h-[120px] space-y-2 overflow-y-auto p-2">
+              {col.shown.length === 0 ? (
+                <p className="px-2 py-6 text-center text-xs text-slate-400">No tickets</p>
+              ) : (
+                col.shown.map((t) => (
+                  <BoardCard
+                    key={t.id}
+                    ticket={t}
+                    now={now}
+                    assigneeName={t.assignedTo ? agentName(data.agents, t.assignedTo) : null}
+                    dragging={dragId === t.id}
+                    pending={moving.has(t.id)}
+                    onOpen={() => onOpen(t.id)}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/plain", t.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      setDragId(t.id);
+                    }}
+                    onDragEnd={clearDrag}
+                    onMove={(to) => void move(t, to)}
+                  />
+                ))
+              )}
+              {col.hidden > 0 && (
+                <p className="px-2 py-2 text-center text-[11px] text-slate-500">
+                  +{col.hidden} more — use List view
+                </p>
+              )}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function BoardCard({
+  ticket: t,
+  now,
+  assigneeName,
+  dragging,
+  pending,
+  onOpen,
+  onDragStart,
+  onDragEnd,
+  onMove,
+}: {
+  ticket: Ticket;
+  now: number;
+  assigneeName: string | null;
+  dragging: boolean;
+  pending: boolean;
+  onOpen: () => void;
+  onDragStart: (e: React.DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
+  onMove: (to: TicketStatus) => void;
+}) {
+  const sla = slaInfo(t, now);
+  return (
+    <article
+      draggable={!pending}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      aria-busy={pending}
+      className={cn(
+        "rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm transition",
+        !pending && "cursor-grab hover:border-indigo-300 hover:shadow active:cursor-grabbing",
+        dragging && "opacity-40",
+        pending && "animate-pulse opacity-60"
+      )}
+    >
+      <button type="button" onClick={onOpen} className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-md">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-[11px] font-semibold text-slate-500">#{t.ticketNumber}</span>
+          <Badge tone={slaTone(sla.state)}>
+            <Clock className="h-3 w-3" />
+            {sla.label}
+          </Badge>
+        </div>
+        <p className="mt-1 line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900">{t.subject}</p>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <Badge tone={priorityTone(t.priority)}>{t.priority}</Badge>
+          {t.escalated && (
+            <Badge tone="rose">
+              <Flag className="h-3 w-3" />
+              Escalated
+            </Badge>
+          )}
+        </div>
+        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span className="truncate">{t.customerName}</span>
+          {assigneeName ? (
+            <span title={`Assigned to ${assigneeName}`} className="shrink-0">
+              <Avatar name={assigneeName} size="sm" />
+            </span>
+          ) : (
+            <span className="shrink-0 italic text-slate-400">Unassigned</span>
+          )}
+        </div>
+      </button>
+      <select
+        aria-label={`Move ticket #${t.ticketNumber} to status`}
+        value={t.status}
+        disabled={pending}
+        onChange={(e) => onMove(e.target.value as TicketStatus)}
+        onClick={(e) => e.stopPropagation()}
+        className="mt-2 w-full rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-60"
+      >
+        {TICKET_STATUSES.map((s) => (
+          <option key={s} value={s}>
+            {s === t.status ? `Status: ${s}` : `Move to ${s}`}
+          </option>
+        ))}
+      </select>
+    </article>
   );
 }
 
